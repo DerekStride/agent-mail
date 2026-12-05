@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - "v*"
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -65,7 +67,7 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "$TAG" --notes-file release-notes.md
           else
-            gh release create "$TAG" --title "$TAG" --notes-file release-notes.md
+            gh release create "$TAG" --title "$TAG" --draft --notes-file release-notes.md
           fi
 
   build-macos-artifacts:
@@ -222,7 +224,7 @@ jobs:
 
   update-homebrew-tap:
     name: Update Homebrew tap formula
-    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    if: github.event_name == 'release' && github.event.action == 'published' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     needs:
       - build-macos-artifacts
       - publish-release-assets
@@ -276,7 +278,7 @@ jobs:
 
   publish:
     name: Publish to crates.io
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'release' && github.event.action == 'published' && startsWith(github.ref, 'refs/tags/v')
     needs:
       - version-check
       - release-notes

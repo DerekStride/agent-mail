@@ -1,7 +1,7 @@
 {
   "name": "agent-mail",
   "description": "Local Maildir message bus and OMP/Pi extension for coding-agent sessions",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "private": true,
   "license": "MIT",
   "repository": {
