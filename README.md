@@ -20,7 +20,7 @@ cargo install agent-mail
 
 ### Release binary
 
-Download the archive for your macOS architecture from [GitHub Releases](https://github.com/DerekStride/agent-mail/releases/latest), extract it, and place `agent-mail` on `PATH`.
+Download the archive matching your OS and CPU architecture from [GitHub Releases](https://github.com/DerekStride/agent-mail/releases/latest). Linux builds are available for `aarch64-unknown-linux-gnu` (64-bit ARM) and `x86_64-unknown-linux-gnu` (64-bit Intel/AMD); macOS builds are available for Apple Silicon and Intel Macs. Extract the archive and place `agent-mail` on `PATH`.
 
 ## Connect agent-mail to OMP or Pi
 
