@@ -2,7 +2,7 @@
 
 `agent-mail` lets local coding-agent sessions exchange asynchronous messages. Each recipient has an inbox, so senders can hand off work or report results without keeping both sessions active.
 
-Messages stay on the local machine. The CLI uses ordinary files rather than a daemon, network service, or database; the optional OMP/Pi extension connects those inboxes to agent sessions.
+Messages stay on the local machine. The CLI uses Maildir files by default and can also use SQLite. The optional OMP/Pi extension connects those inboxes to agent sessions.
 
 ## Install
 
@@ -78,7 +78,19 @@ agent-mail <command> --help
 
 ## Data location and limits
 
-Mail is stored under `/tmp/agent-mail` by default. Set `AGENT_MAIL_ROOT` to use another location.
+The global `--backend` flag overrides `AGENT_MAIL_BACKEND`. With neither set, `filesystem` uses the existing Maildir inboxes. There is no configuration file. Selecting `http` exits with “HTTP backend not implemented” before any mail operation.
+
+To try SQLite in a separate shell, run
+
+```bash
+export AGENT_MAIL_BACKEND=sqlite
+export AGENT_MAIL_ROOT="$HOME/.local/share/agent-mail/demo"
+agent-mail scan --all
+```
+
+Choose a private directory outside version control. Both backends use `AGENT_MAIL_ROOT` (default `/tmp/agent-mail`). SQLite stores all recipients in `$AGENT_MAIL_ROOT/.agent-mail/mail.sqlite3`. The SQLite mailbox shown by `addr`, `send` and `scan` is a logical address of the form `sqlite:<database path>#<recipient>`. Switching backends leaves the other store untouched. Messages are never imported or synchronized automatically.
+
+Use the same backend and absolute root for every participating session. Start OMP or Pi with these variables exported so background scans inherit them. A one-off CLI flag applies only to that invocation.
 
 The default location is ephemeral and local to one machine. Do not use agent-mail as the only record of work that must survive a reboot, temporary-file cleanup, or machine loss. It does not provide authentication, encryption, or cross-host delivery.
 

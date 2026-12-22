@@ -18,7 +18,9 @@ agent-mail is a same-machine, same-filesystem message transport for coding-agent
 | Path | Responsibility |
 |---|---|
 | `src/cli.rs` | Clap command and argument definitions |
-| `src/mail.rs` | Address resolution, Maildir operations, message formatting, and receipts |
+| `src/mail.rs` | Address resolution, MailStore operations, message formatting, and receipts |
+| `src/mail/maildir.rs` | Default Maildir storage |
+| `src/mail/sqlite.rs` | Opt-in SQLite storage and schema initialization |
 | `src/prime.rs` | Agent-facing workflow printed by `agent-mail prime` |
 | `src/main.rs` | CLI dispatch and top-level error reporting |
 | `extensions/agent-mail.ts` | Shared session activity, lifecycle state, and inbox wakeups |
@@ -29,7 +31,9 @@ agent-mail is a same-machine, same-filesystem message transport for coding-agent
 
 ## Storage and state
 
-`AGENT_MAIL_ROOT` selects the mail root; the default is `/tmp/agent-mail`. Each resolved recipient owns this Maildir:
+`AGENT_MAIL_ROOT` selects the mail root; the default is `/tmp/agent-mail`. The global `--backend` option overrides `AGENT_MAIL_BACKEND`, defaulting to `filesystem`. SQLite uses one database at `$AGENT_MAIL_ROOT/.agent-mail/mail.sqlite3`. Initialize version 1 under an immediate transaction, rechecking the application ID and version after acquiring the lock. Keep read and discard flags independent. The mailbox field is a logical SQLite address in this mode.
+
+With the filesystem backend each resolved recipient owns this Maildir:
 
 ```text
 $AGENT_MAIL_ROOT/<recipient>/
