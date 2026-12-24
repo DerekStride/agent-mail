@@ -25,7 +25,8 @@ agent-mail is a same-machine, same-filesystem message transport for coding-agent
 | `src/main.rs` | CLI dispatch and top-level error reporting |
 | `extensions/agent-mail.ts` | Shared session activity, lifecycle state, and inbox wakeups |
 | `extensions/lib/host.ts` | OMP/Pi detection, timers, lifecycle differences, and identity injection |
-| `tests/cli.rs` | End-to-end CLI and Maildir behavior |
+| `tests/cli.rs` | Default, backend selection and store isolation |
+| `tests/specs/mail.rs` | Shared CLI behavior loaded by the filesystem and SQLite test targets |
 | `scripts/generate-homebrew-formula.sh` | Release-time Homebrew formula generation |
 | `scripts/generate-release-notes.py` | Conventional-commit GitHub release note generation |
 
@@ -99,12 +100,18 @@ CI runs:
 
 ```bash
 cargo fmt --all -- --check
-cargo test --all --locked --verbose
+cargo test --locked --bins --test cli
+cargo test --locked --test filesystem
+node tests/specs/wakeup.mjs filesystem
+cargo test --locked --test sqlite
+node tests/specs/wakeup.mjs sqlite
 bun run test:omp
 bun run test:pi
 ```
 
-The extension suites require Bun 1.3.14+ and Node 24+ respectively. They run isolated shell fixtures, not real inboxes. When changing adapter contracts, also smoke-test against the installed host loader/runner; mocked host contexts alone do not establish compatibility.
+Run either backend pair independently from the repository root. Cargo builds the CLI and each target selects its backend explicitly with a fresh root per spec. Add shared cases to `tests/specs/mail.rs`. Keep storage assertions and format-specific cases in `tests/filesystem.rs` and `tests/sqlite.rs`. The Node wakeup specs use the debug binary with simulated host timers. Run `cargo test --all --locked` for all Rust targets together.
+
+The standalone extension suites require Bun 1.3.14+ and Node 24+ respectively. They run isolated shell fixtures, not real inboxes. When changing adapter contracts, also smoke-test against the installed host loader/runner; mocked host contexts alone do not establish compatibility.
 
 Exercise the agent guide with:
 
