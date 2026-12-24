@@ -66,3 +66,74 @@ fn backend_selection_is_explicit_and_stores_are_independent() {
         .success()
         .stdout(predicate::str::ends_with("original\n"));
 }
+
+#[test]
+fn config_and_overrides_select_exact_database_files() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("config/agent-mail");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("config.toml");
+    fs::write(&file, "backend='sqlite'\n[sqlite]\npath='shared.db'").unwrap();
+    let scan = ["scan", "--all"];
+    command(&root)
+        .current_dir(root.path())
+        .env("AGENT_MAIL_SQLITE_PATH", "env.db")
+        .args(["--sqlite-path", "flag.db", "scan", "--all"])
+        .assert()
+        .success();
+    assert!(root.path().join("flag.db").is_file());
+    assert!(!root.path().join("env.db").exists());
+    command(&root)
+        .current_dir(root.path())
+        .env("AGENT_MAIL_SQLITE_PATH", "env.db")
+        .args(scan)
+        .assert()
+        .success();
+    assert!(root.path().join("env.db").is_file());
+    assert!(!dir.join("shared.db").exists());
+
+    command(&root)
+        .env("AGENT_MAIL_BACKEND", "filesystem")
+        .args(scan)
+        .assert()
+        .success();
+    command(&root)
+        .env("AGENT_MAIL_BACKEND", "http")
+        .args(scan)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("HTTP backend not implemented"));
+    command(&root)
+        .env("AGENT_MAIL_BACKEND", "http")
+        .args(["--backend", "filesystem", "scan", "--all"])
+        .assert()
+        .success();
+    assert!(!dir.join("shared.db").exists());
+    command(&root).args(scan).assert().success();
+    assert!(dir.join("shared.db").is_file());
+    assert!(!root.path().join(".agent-mail").exists());
+
+    fs::write(&file, "backend = [").unwrap();
+    command(&root)
+        .args(scan)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("config.toml"));
+}
+
+#[test]
+fn home_config_path_alone_does_not_opt_in() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join(".config/agent-mail");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("config.toml"), "[sqlite]\npath='demo.db'").unwrap();
+    for backend in [None, Some("sqlite")] {
+        support::cli(&root, backend)
+            .env_remove("XDG_CONFIG_HOME")
+            .env("HOME", root.path())
+            .args(["scan", "--all"])
+            .assert()
+            .success();
+        assert_eq!(dir.join("demo.db").exists(), backend.is_some());
+    }
+}

@@ -32,7 +32,9 @@ agent-mail is a same-machine, same-filesystem message transport for coding-agent
 
 ## Storage and state
 
-`AGENT_MAIL_ROOT` selects the mail root; the default is `/tmp/agent-mail`. The global `--backend` option overrides `AGENT_MAIL_BACKEND`, defaulting to `filesystem`. SQLite uses one database at `$AGENT_MAIL_ROOT/.agent-mail/mail.sqlite3`. Initialize version 1 under an immediate transaction, rechecking the application ID and version after acquiring the lock. Keep read and discard flags independent. The mailbox field is a logical SQLite address in this mode.
+See README for per-setting precedence and paths. `src/config.rs` loads optional TOML. The default filesystem root is `/tmp/agent-mail`. SQLite defaults to `$AGENT_MAIL_ROOT/.agent-mail/mail.sqlite3` and uses the exact configured filename when supplied.
+
+The shared agent-tools file uses application ID `0x4147544C` and global user version zero. Only initialize empty untagged files or compatible agent-tools databases. Recheck ownership and the `agent-mail` row of `agent_tools_schema_versions` under an immediate transaction before migrating. Commit version 1 and the `agent_mail_` objects together. Never depend on peer versions or query peer tables. Verify WAL outside the transaction after validation. Use a 15-second busy timeout and per-connection foreign keys. Keep read and discard flags independent.
 
 With the filesystem backend each resolved recipient owns this Maildir:
 

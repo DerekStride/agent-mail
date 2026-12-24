@@ -78,19 +78,26 @@ agent-mail <command> --help
 
 ## Data location and limits
 
-The global `--backend` flag overrides `AGENT_MAIL_BACKEND`. With neither set, `filesystem` uses the existing Maildir inboxes. There is no configuration file. Selecting `http` exits with “HTTP backend not implemented” before any mail operation.
+Maildir (`filesystem`) remains the default. The mail root is `AGENT_MAIL_ROOT` or `/tmp/agent-mail`. To opt into SQLite for a single command, use `agent-mail --backend sqlite scan --all`. The private database defaults to `$AGENT_MAIL_ROOT/.agent-mail/mail.sqlite3`.
 
-To try SQLite in a separate shell, run
+For persistent settings, create `$XDG_CONFIG_HOME/agent-mail/config.toml` (fallback `$HOME/.config/agent-mail/config.toml`). For example, to use a local database shared with SQ, Agent ID or Agent Question, point each participating tool at the same file.
 
-```bash
-export AGENT_MAIL_BACKEND=sqlite
-export AGENT_MAIL_ROOT="$HOME/.local/share/agent-mail/demo"
-agent-mail scan --all
+```toml
+backend = "sqlite"
+[sqlite]
+path = "/absolute/path/agent-tools.sqlite3"
 ```
 
-Choose a private directory outside version control. Both backends use `AGENT_MAIL_ROOT` (default `/tmp/agent-mail`). SQLite stores all recipients in `$AGENT_MAIL_ROOT/.agent-mail/mail.sqlite3`. The SQLite mailbox shown by `addr`, `send` and `scan` is a logical address of the form `sqlite:<database path>#<recipient>`. Switching backends leaves the other store untouched. Messages are never imported or synchronized automatically.
+| Setting | CLI flag | Environment | TOML |
+|---|---|---|---|
+| Backend | `--backend` | `AGENT_MAIL_BACKEND` | `backend` |
+| Database filename | `--sqlite-path` | `AGENT_MAIL_SQLITE_PATH` | `sqlite.path` |
 
-Use the same backend and absolute root for every participating session. Start OMP or Pi with these variables exported so background scans inherit them. A one-off CLI flag applies only to that invocation.
+Each setting uses the first value available from the flag, environment, config, then default. Relative filenames in TOML resolve beside the config file. Flags and environment variables resolve from the working directory. A filename alone does not enable SQLite. Selecting `http` exits with “HTTP backend not implemented” before opening mail storage.
+
+Use a private directory on one machine’s local filesystem. SQLite uses WAL and allows one writer at a time. Avoid network mounts. Each tool manages its own tables independently. Agent Mail never imports or synchronizes messages automatically. For experimental databases with older identifiers, select a fresh filename and keep the old file for deliberate export and import. SQLite addresses in `addr`, `send` and `scan` have the form `sqlite:<database path>#<recipient>`.
+
+Use the same backend and storage location for every participating mail session. OMP and Pi background scans use the host environment and config file. A one-off CLI flag applies only to that invocation.
 
 The default location is ephemeral and local to one machine. Do not use agent-mail as the only record of work that must survive a reboot, temporary-file cleanup, or machine loss. It does not provide authentication, encryption, or cross-host delivery.
 

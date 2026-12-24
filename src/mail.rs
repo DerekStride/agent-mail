@@ -19,13 +19,23 @@ const DEFAULT_MAIL_ROOT: &str = "/tmp/agent-mail";
 mod maildir;
 mod sqlite;
 
-pub(crate) fn store(backend: crate::cli::Backend) -> Result<Box<dyn MailStore>> {
+pub(crate) fn store(
+    backend: crate::cli::Backend,
+    sqlite_path: Option<PathBuf>,
+) -> Result<Box<dyn MailStore>> {
     use crate::cli::Backend;
     match backend {
         Backend::Filesystem => Ok(Box::new(maildir::Maildir(mail_root()))),
-        Backend::Sqlite => Ok(Box::new(sqlite::Sqlite(
-            mail_root().join(".agent-mail").join("mail.sqlite3"),
-        ))),
+        Backend::Sqlite => {
+            let path = match sqlite_path {
+                Some(path) if path.as_os_str().is_empty() => {
+                    bail!("SQLite path must be a filename")
+                }
+                Some(path) => std::path::absolute(path)?,
+                None => mail_root().join(".agent-mail").join("mail.sqlite3"),
+            };
+            Ok(Box::new(sqlite::Sqlite(path)))
+        }
         Backend::Http => bail!("HTTP backend not implemented"),
     }
 }

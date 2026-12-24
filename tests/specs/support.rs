@@ -6,6 +6,8 @@ pub fn cli(root: &TempDir, backend: Option<&str>) -> Command {
     command
         .env("AGENT_MAIL_ROOT", root.path())
         .env_remove("AGENT_MAIL_ID")
+        .env_remove("AGENT_MAIL_SQLITE_PATH")
+        .env("XDG_CONFIG_HOME", root.path().join("config"))
         .env("PATH", "/usr/bin:/bin");
     match backend {
         Some(name) => command.env("AGENT_MAIL_BACKEND", name),

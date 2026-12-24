@@ -17,6 +17,8 @@ for (const host of ["OMP", "Pi"]) {
     const root = mkdtempSync(join(tmpdir(), "mail-spec-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     process.env.AGENT_MAIL_ROOT = root;
+    process.env.XDG_CONFIG_HOME = join(root, "config");
+    delete process.env.AGENT_MAIL_SQLITE_PATH;
     const cli = (...args) => execFileSync("agent-mail", args, { encoding: "utf8" });
     const sent = JSON.parse(cli("send", "--to", host, "--subject", "handoff",
       "--from", "sender", "-m", "private body", "--json"));

@@ -11,14 +11,12 @@ use clap::{Args, Parser, Subcommand};
 )]
 pub struct Cli {
     /// Local mail storage (HTTP is reserved)
-    #[arg(
-        long,
-        global = true,
-        value_enum,
-        env = "AGENT_MAIL_BACKEND",
-        default_value = "filesystem"
-    )]
-    pub backend: Backend,
+    #[arg(long, global = true, value_enum, env = "AGENT_MAIL_BACKEND")]
+    pub backend: Option<Backend>,
+
+    /// SQLite database filename (only used with the sqlite backend)
+    #[arg(long, global = true, env = "AGENT_MAIL_SQLITE_PATH")]
+    pub sqlite_path: Option<PathBuf>,
 
     #[command(subcommand)]
     pub command: Commands,
@@ -136,7 +134,8 @@ pub struct ReceiptArgs {
 #[command(about = "Output the agent-facing communication workflow")]
 pub struct PrimeArgs {}
 
-#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, clap::ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Backend {
     Filesystem,
     Sqlite,
