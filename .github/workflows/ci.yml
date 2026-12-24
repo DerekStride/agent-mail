@@ -30,7 +30,11 @@ jobs:
         run: bun run test:pi
 
   rust:
-    name: Rust
+    name: Rust (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [unit-and-selection, filesystem, sqlite]
     runs-on: ubuntu-latest
 
     steps:
@@ -47,12 +51,27 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ matrix.suite }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
 
       - name: Check formatting
+        if: matrix.suite == 'unit-and-selection'
         run: cargo fmt --all -- --check
 
-      - name: Run tests
-        run: cargo test --all --locked --verbose
+      - name: Unit and backend selection tests
+        if: matrix.suite == 'unit-and-selection'
+        run: cargo test --locked --bins --test cli
+
+      - name: CLI specs
+        if: matrix.suite != 'unit-and-selection'
+        run: cargo test --locked --test ${{ matrix.suite }}
+
+      - uses: actions/setup-node@v4
+        if: matrix.suite != 'unit-and-selection'
+        with:
+          node-version: 24
+
+      - name: Extension wakeups using the built CLI
+        if: matrix.suite != 'unit-and-selection'
+        run: node tests/specs/wakeup.mjs ${{ matrix.suite }}
