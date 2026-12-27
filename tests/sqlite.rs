@@ -12,13 +12,13 @@ fn command(root: &TempDir) -> Command {
 }
 fn mailbox(root: &TempDir, to: &str) -> String {
     format!(
-        "sqlite:{}/.agent-mail/mail.sqlite3#{to}",
+        "sqlite:{}/agent-mail/mail.sqlite3#{to}",
         root.path().display()
     )
 }
 
 fn assert_delivery(root: &TempDir, to: &str, id: &str, read: bool) {
-    let path = root.path().join(".agent-mail/mail.sqlite3");
+    let path = root.path().join("agent-mail/mail.sqlite3");
     assert!(path.is_file());
     let db =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -47,7 +47,7 @@ fn discard_preserves_read_state() {
         command(&root).args(["discard", id]).assert().success();
         assert_delivery(&root, "bob", id, read);
     }
-    let db = rusqlite::Connection::open(root.path().join(".agent-mail/mail.sqlite3")).unwrap();
+    let db = rusqlite::Connection::open(root.path().join("agent-mail/mail.sqlite3")).unwrap();
     let read_count: i64 = db
         .query_row(
             "SELECT sum(is_read) FROM agent_mail_messages WHERE discarded",
@@ -61,7 +61,7 @@ fn discard_preserves_read_state() {
 #[test]
 fn sqlite_refuses_an_unrelated_database() {
     let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join(".agent-mail");
+    let dir = root.path().join("agent-mail");
     fs::create_dir(&dir).unwrap();
     let path = dir.join("mail.sqlite3");
     let db = rusqlite::Connection::open(&path).unwrap();
@@ -165,4 +165,103 @@ fn rejects_foreign_experimental_and_future_schemas_before_wal() {
             .stderr(predicate::str::contains(if sql.contains("INSERT"){"unsupported agent-mail schema version"}else{"unrecognized"}));
         assert_eq!(fs::read(&path).unwrap(),before);
     }
+}
+
+#[test]
+fn symlinked_parent_works_but_database_symlinks_are_refused() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let real = root.path().join("physical");
+    let alias = root.path().join("alias");
+    fs::create_dir(&real).unwrap();
+    symlink(&real, &alias).unwrap();
+    let path = alias.join("nested/exact.db");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, []).unwrap();
+    command(&root)
+        .arg("--sqlite-path")
+        .arg(&path)
+        .args(["send", "--to", "bob", "-m", "test"])
+        .assert()
+        .success();
+    let physical = real.join("nested/exact.db");
+    let before = fs::read(&physical).unwrap();
+    assert!(!before.is_empty());
+    let link = alias.join("link.db");
+    symlink(&physical, &link).unwrap();
+    command(&root)
+        .arg("--sqlite-path")
+        .arg(link)
+        .args(["send", "--to", "bob", "-m", "bad"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("symlink"));
+    assert_eq!(fs::read(physical).unwrap(), before);
+}
+
+#[test]
+fn allocated_empty_database_is_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("allocated.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("VACUUM")
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    assert!(!before.is_empty());
+    command(&root)
+        .arg("--sqlite-path")
+        .arg(&path)
+        .args(["scan", "--all"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unrecognized"));
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn blocked_send_rechecks_version_after_upgrade() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("upgrade.db");
+    command(&root)
+        .arg("--sqlite-path")
+        .arg(&path)
+        .args(["scan", "--all"])
+        .assert()
+        .success();
+    let mut db = rusqlite::Connection::open(&path).unwrap();
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    assert_eq!(
+        tx.execute(
+            "UPDATE agent_tools_schema_versions SET version=2 WHERE tool='agent-mail'",
+            []
+        )
+        .unwrap(),
+        1
+    );
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_agent-mail"))
+        .env("XDG_CONFIG_HOME", root.path())
+        .env("PATH", "/usr/bin:/bin")
+        .args(["--backend", "sqlite", "--sqlite-path"])
+        .arg(&path)
+        .args(["send", "--to", "bob", "-m", "blocked"])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(child.try_wait().unwrap().is_none());
+    tx.commit().unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("unsupported agent-mail schema version 2")
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM agent_mail_messages", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }

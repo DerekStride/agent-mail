@@ -32,9 +32,13 @@ agent-mail is a same-machine, same-filesystem message transport for coding-agent
 
 ## Storage and state
 
-See README for per-setting precedence and paths. `src/config.rs` loads optional TOML. The default filesystem root is `/tmp/agent-mail`. SQLite defaults to `$AGENT_MAIL_ROOT/.agent-mail/mail.sqlite3` and uses the exact configured filename when supplied.
+See README for per-setting precedence and paths. `src/config.rs` loads optional TOML. The default filesystem root is `/tmp/agent-mail`. SQLite defaults to `$XDG_DATA_HOME/agent-mail/mail.sqlite3` and uses the exact configured filename when supplied.
 
-The shared agent-tools file uses application ID `0x4147544C` and global user version zero. Only initialize empty untagged files or compatible agent-tools databases. Recheck ownership and the `agent-mail` row of `agent_tools_schema_versions` under an immediate transaction before migrating. Commit version 1 and the `agent_mail_` objects together. Never depend on peer versions or query peer tables. Verify WAL outside the transaction after validation. Use a 15-second busy timeout and per-connection foreign keys. Keep read and discard flags independent.
+### Shared SQLite file protocol
+
+The shared agent-tools file uses application ID `0x4147544C` and global user version zero. Only initialize new or zero-byte untagged files or compatible agent-tools databases. Recheck ownership and the `agent-mail` row of `agent_tools_schema_versions` under an immediate transaction before migrating. Commit version 1 and the `agent_mail_` objects together. Never depend on peer versions or query peer tables. Verify WAL outside the transaction after validation. Use a 15-second busy timeout and per-connection foreign keys. Resolve parent symlinks and reject a symlink at the filename. Check file size under the initialization lock before claiming an untagged file. Validate ownership and component version in each operation’s snapshot, after acquiring the writer lock for mutations.
+
+### Maildir layout
 
 With the filesystem backend each resolved recipient owns this Maildir:
 
@@ -64,7 +68,13 @@ For each sender or recipient identifier, `src/mail.rs` invokes `agent-id lookup 
 
 Identifiers and resolved slugs must be one safe path component: non-empty, not `.` or `..`, and without `/` or NUL. Header values reject CR and LF to prevent header injection.
 
-## Command semantics
+## Mail operation contract
+
+Keep delivery, read (including peek), discard and receipt lookup as individual operations in any future transport. A successful send publishes the complete message atomically. A successful non-peek read returns the body and transitions unread mail to read. SQLite combines lookup and mark-read in one transaction. Maildir moves the file atomically and can report a conflict if a concurrent operation moved it first. Discard preserves prior read state and hides the body. Subsequent receipts observe the committed state or a later transition. A receipt racing a transition may see either state.
+
+Scan orders unread headers by recipient then message ID. This ordering does not guarantee commit order. SQLite scans a single snapshot. Maildir enumerates files and can race concurrent moves. Separate calls provide no shared snapshot. Invalid IDs fail. A valid missing ID fails read and receipt but succeeds on discard. Surface storage and version failures to the caller.
+
+### Command semantics
 
 | Command | Contract |
 |---|---|

@@ -32,7 +32,7 @@ pub(crate) fn store(
                     bail!("SQLite path must be a filename")
                 }
                 Some(path) => std::path::absolute(path)?,
-                None => mail_root().join(".agent-mail").join("mail.sqlite3"),
+                None => crate::config::database_path()?,
             };
             Ok(Box::new(sqlite::Sqlite(path)))
         }

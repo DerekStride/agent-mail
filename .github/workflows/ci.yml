@@ -75,3 +75,11 @@ jobs:
       - name: Extension wakeups using the built CLI
         if: matrix.suite != 'unit-and-selection'
         run: node tests/specs/wakeup.mjs ${{ matrix.suite }}
+
+  macos-sqlite:
+    name: macOS SQLite paths and transactions
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked --test cli --test sqlite

@@ -18,7 +18,7 @@ fn assert_delivery(root: &TempDir, to: &str, id: &str, read: bool) {
     let file = format!("{id}.md");
     assert_eq!(inbox.join("new").join(&file).is_file(), !read);
     assert_eq!(inbox.join("cur").join(&file).is_file(), read);
-    assert!(!root.path().join(".agent-mail/mail.sqlite3").exists());
+    assert!(!root.path().join("agent-mail/mail.sqlite3").exists());
 }
 
 #[test]

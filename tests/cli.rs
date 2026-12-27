@@ -111,7 +111,7 @@ fn config_and_overrides_select_exact_database_files() {
     assert!(!dir.join("shared.db").exists());
     command(&root).args(scan).assert().success();
     assert!(dir.join("shared.db").is_file());
-    assert!(!root.path().join(".agent-mail").exists());
+    assert!(!root.path().join("agent-mail").exists());
 
     fs::write(&file, "backend = [").unwrap();
     command(&root)
@@ -135,5 +135,53 @@ fn home_config_path_alone_does_not_opt_in() {
             .assert()
             .success();
         assert_eq!(dir.join("demo.db").exists(), backend.is_some());
+    }
+}
+
+#[test]
+fn implicit_sqlite_uses_absolute_xdg_or_home_across_working_directories() {
+    for xdg in ["", "relative", "absolute"] {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let data = home.join("data");
+        let config = home.join("config");
+        let (config_base, data_base) = if xdg == "absolute" {
+            (config.clone(), data.clone())
+        } else {
+            (home.join(".config"), home.join(".local/share"))
+        };
+        fs::create_dir_all(config_base.join("agent-mail")).unwrap();
+        fs::write(
+            config_base.join("agent-mail/config.toml"),
+            "backend='sqlite'",
+        )
+        .unwrap();
+        let run = || {
+            let mut cmd = command(&root);
+            cmd.env("HOME", home)
+                .env("AGENT_MAIL_ROOT", "relative-maildir");
+            if xdg == "absolute" {
+                cmd.env("XDG_CONFIG_HOME", &config)
+                    .env("XDG_DATA_HOME", &data);
+            } else {
+                cmd.env("XDG_CONFIG_HOME", xdg).env("XDG_DATA_HOME", xdg);
+            }
+            cmd
+        };
+        let sent = json(
+            run()
+                .current_dir(home)
+                .args(["send", "--to", "bob", "-m", "hello", "--json"]),
+        );
+        let scan = json(
+            run()
+                .current_dir(other.path())
+                .args(["scan", "--all", "--json"]),
+        );
+        assert_eq!(scan[0]["id"], sent["id"]);
+        assert!(data_base.join("agent-mail/mail.sqlite3").is_file());
+        assert!(!home.join("relative-maildir").exists());
+        assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
     }
 }

@@ -17,15 +17,23 @@ pub struct Sqlite {
     pub path: Option<PathBuf>,
 }
 
+fn base(variable: &str, fallback: &str) -> Option<PathBuf> {
+    let absolute = |name: &str| {
+        env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    absolute(variable).or_else(|| absolute("HOME").map(|home| home.join(fallback)))
+}
+
+pub fn database_path() -> Result<PathBuf> {
+    Ok(base("XDG_DATA_HOME", ".local/share")
+        .context("set an absolute XDG_DATA_HOME or HOME, or supply --sqlite-path")?
+        .join("agent-mail/mail.sqlite3"))
+}
+
 pub fn load() -> Result<Config> {
-    let base = env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|v| PathBuf::from(v).join(".config"))
-        });
+    let base = base("XDG_CONFIG_HOME", ".config");
     let Some(base) = base else {
         return Ok(Config::default());
     };

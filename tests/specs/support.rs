@@ -5,6 +5,7 @@ pub fn cli(root: &TempDir, backend: Option<&str>) -> Command {
     let mut command = Command::cargo_bin("agent-mail").unwrap();
     command
         .env("AGENT_MAIL_ROOT", root.path())
+        .env("XDG_DATA_HOME", root.path())
         .env_remove("AGENT_MAIL_ID")
         .env_remove("AGENT_MAIL_SQLITE_PATH")
         .env("XDG_CONFIG_HOME", root.path().join("config"))
