@@ -6,10 +6,18 @@ use clap::{Args, Parser, Subcommand};
 #[command(
     name = "agent-mail",
     version,
-    about = "Local Maildir message bus for coding agents",
+    about = "Local message bus for coding agents",
     long_about = "agent-mail delivers local messages between coding-agent sessions and humans without a daemon or network service."
 )]
 pub struct Cli {
+    /// Local mail storage (HTTP is reserved)
+    #[arg(long, global = true, value_enum, env = "AGENT_MAIL_BACKEND")]
+    pub backend: Option<Backend>,
+
+    /// SQLite database filename (only used with the sqlite backend)
+    #[arg(long, global = true, env = "AGENT_MAIL_SQLITE_PATH")]
+    pub sqlite_path: Option<PathBuf>,
+
     #[command(subcommand)]
     pub command: Commands,
 }
@@ -20,11 +28,11 @@ pub enum Commands {
     Send(SendArgs),
     /// List unread messages for one recipient or all inboxes
     Scan(ScanArgs),
-    /// Print the resolved inbox path for a recipient
+    /// Print the resolved inbox address for a recipient
     Addr(AddrArgs),
     /// Read a message by ID
     Read(ReadArgs),
-    /// Soft-delete a message into the Maildir++ .Trash folder
+    /// Soft-delete a message
     Discard(DiscardArgs),
     /// Report whether a sent message is unread, read, or absent
     Receipt(ReceiptArgs),
@@ -95,7 +103,7 @@ pub struct AddrArgs {
 
 #[derive(Debug, Args)]
 pub struct DiscardArgs {
-    /// Message ID to move to .Trash
+    /// Message ID to discard
     #[arg(value_name = "MSGID")]
     pub message_id: String,
 }
@@ -106,7 +114,7 @@ pub struct ReadArgs {
     #[arg(value_name = "MSGID")]
     pub message_id: String,
 
-    /// Print without moving an unread message to cur/
+    /// Print without marking the message read
     #[arg(long)]
     pub peek: bool,
 }
@@ -125,3 +133,11 @@ pub struct ReceiptArgs {
 #[derive(Debug, Args)]
 #[command(about = "Output the agent-facing communication workflow")]
 pub struct PrimeArgs {}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    Filesystem,
+    Sqlite,
+    Http,
+}

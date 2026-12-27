@@ -18,18 +18,29 @@ agent-mail is a same-machine, same-filesystem message transport for coding-agent
 | Path | Responsibility |
 |---|---|
 | `src/cli.rs` | Clap command and argument definitions |
-| `src/mail.rs` | Address resolution, Maildir operations, message formatting, and receipts |
+| `src/mail.rs` | Address resolution, MailStore operations, message formatting, and receipts |
+| `src/mail/maildir.rs` | Default Maildir storage |
+| `src/mail/sqlite.rs` | Opt-in SQLite storage and schema initialization |
 | `src/prime.rs` | Agent-facing workflow printed by `agent-mail prime` |
 | `src/main.rs` | CLI dispatch and top-level error reporting |
 | `extensions/agent-mail.ts` | Shared session activity, lifecycle state, and inbox wakeups |
 | `extensions/lib/host.ts` | OMP/Pi detection, timers, lifecycle differences, and identity injection |
-| `tests/cli.rs` | End-to-end CLI and Maildir behavior |
+| `tests/cli.rs` | Default, backend selection and store isolation |
+| `tests/specs/mail.rs` | Shared CLI behavior loaded by the filesystem and SQLite test targets |
 | `scripts/generate-homebrew-formula.sh` | Release-time Homebrew formula generation |
 | `scripts/generate-release-notes.py` | Conventional-commit GitHub release note generation |
 
 ## Storage and state
 
-`AGENT_MAIL_ROOT` selects the mail root; the default is `/tmp/agent-mail`. Each resolved recipient owns this Maildir:
+See README for per-setting precedence and paths. `src/config.rs` loads optional TOML. The default filesystem root is `/tmp/agent-mail`. SQLite defaults to `$XDG_DATA_HOME/agent-mail/mail.sqlite3` and uses the exact configured filename when supplied.
+
+### Shared SQLite file protocol
+
+The shared agent-tools file uses application ID `0x4147544C` and global user version zero. Only initialize new or zero-byte untagged files or compatible agent-tools databases. Recheck ownership and the `agent-mail` row of `agent_tools_schema_versions` under an immediate transaction before migrating. Commit version 1 and the `agent_mail_` objects together. Never depend on peer versions or query peer tables. Verify WAL outside the transaction after validation. Use a 15-second busy timeout and per-connection foreign keys. Resolve parent symlinks and reject a symlink at the filename. Check file size under the initialization lock before claiming an untagged file. Validate ownership and component version in each operation’s snapshot, after acquiring the writer lock for mutations.
+
+### Maildir layout
+
+With the filesystem backend each resolved recipient owns this Maildir:
 
 ```text
 $AGENT_MAIL_ROOT/<recipient>/
@@ -57,7 +68,13 @@ For each sender or recipient identifier, `src/mail.rs` invokes `agent-id lookup 
 
 Identifiers and resolved slugs must be one safe path component: non-empty, not `.` or `..`, and without `/` or NUL. Header values reject CR and LF to prevent header injection.
 
-## Command semantics
+## Mail operation contract
+
+Keep delivery, read (including peek), discard and receipt lookup as individual operations in any future transport. A successful send publishes the complete message atomically. A successful non-peek read returns the body and transitions unread mail to read. SQLite combines lookup and mark-read in one transaction. Maildir moves the file atomically and can report a conflict if a concurrent operation moved it first. Discard preserves prior read state and hides the body. Subsequent receipts observe the committed state or a later transition. A receipt racing a transition may see either state.
+
+Scan orders unread headers by recipient then message ID. This ordering does not guarantee commit order. SQLite scans a single snapshot. Maildir enumerates files and can race concurrent moves. Separate calls provide no shared snapshot. Invalid IDs fail. A valid missing ID fails read and receipt but succeeds on discard. Surface storage and version failures to the caller.
+
+### Command semantics
 
 | Command | Contract |
 |---|---|
@@ -95,12 +112,18 @@ CI runs:
 
 ```bash
 cargo fmt --all -- --check
-cargo test --all --locked --verbose
+cargo test --locked --bins --test cli
+cargo test --locked --test filesystem
+node tests/specs/wakeup.mjs filesystem
+cargo test --locked --test sqlite
+node tests/specs/wakeup.mjs sqlite
 bun run test:omp
 bun run test:pi
 ```
 
-The extension suites require Bun 1.3.14+ and Node 24+ respectively. They run isolated shell fixtures, not real inboxes. When changing adapter contracts, also smoke-test against the installed host loader/runner; mocked host contexts alone do not establish compatibility.
+Run either backend pair independently from the repository root. Cargo builds the CLI and each target selects its backend explicitly with a fresh root per spec. Add shared cases to `tests/specs/mail.rs`. Keep storage assertions and format-specific cases in `tests/filesystem.rs` and `tests/sqlite.rs`. The Node wakeup specs use the debug binary with simulated host timers. Run `cargo test --all --locked` for all Rust targets together.
+
+The standalone extension suites require Bun 1.3.14+ and Node 24+ respectively. They run isolated shell fixtures, not real inboxes. When changing adapter contracts, also smoke-test against the installed host loader/runner; mocked host contexts alone do not establish compatibility.
 
 Exercise the agent guide with:
 

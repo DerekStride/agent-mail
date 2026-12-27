@@ -1,4 +1,5 @@
 mod cli;
+mod config;
 mod mail;
 mod prime;
 
@@ -15,13 +16,19 @@ fn main() {
 fn run() -> Result<()> {
     let cli = cli::Cli::parse();
 
+    let config = config::load()?;
+    let backend = cli
+        .backend
+        .or(config.backend)
+        .unwrap_or(cli::Backend::Filesystem);
+    let store = mail::store(backend, cli.sqlite_path.or(config.sqlite.path))?;
     match cli.command {
-        cli::Commands::Send(args) => mail::send(&args),
-        cli::Commands::Scan(args) => mail::scan(&args),
-        cli::Commands::Addr(args) => mail::addr(&args),
-        cli::Commands::Read(args) => mail::read(&args),
-        cli::Commands::Discard(args) => mail::discard(&args),
-        cli::Commands::Receipt(args) => mail::receipt(&args),
+        cli::Commands::Send(args) => mail::send(store.as_ref(), &args),
+        cli::Commands::Scan(args) => mail::scan(store.as_ref(), &args),
+        cli::Commands::Addr(args) => mail::addr(store.as_ref(), &args),
+        cli::Commands::Read(args) => mail::read(store.as_ref(), &args),
+        cli::Commands::Discard(args) => mail::discard(store.as_ref(), &args),
+        cli::Commands::Receipt(args) => mail::receipt(store.as_ref(), &args),
         cli::Commands::Prime(args) => prime::execute(&args),
     }
 }
