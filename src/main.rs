@@ -25,6 +25,7 @@ fn run() -> Result<()> {
     match cli.command {
         cli::Commands::Send(args) => mail::send(store.as_ref(), &args),
         cli::Commands::Scan(args) => mail::scan(store.as_ref(), &args),
+        cli::Commands::Watch { to } => mail::watch(store.as_ref(), &to),
         cli::Commands::Addr(args) => mail::addr(store.as_ref(), &args),
         cli::Commands::Read(args) => mail::read(store.as_ref(), &args),
         cli::Commands::Discard(args) => mail::discard(store.as_ref(), &args),

@@ -18,6 +18,7 @@ const DEFAULT_MAIL_ROOT: &str = "/tmp/agent-mail";
 
 mod maildir;
 mod sqlite;
+mod watch;
 
 pub(crate) fn store(
     backend: crate::cli::Backend,
@@ -41,6 +42,7 @@ pub(crate) fn store(
 }
 
 pub(crate) trait MailStore {
+    fn watch(&self, recipient: &str) -> Result<()>;
     fn address(&self, recipient: &str) -> String;
     fn deliver(&self, recipient: &str, msg: &Message) -> Result<()>;
     fn unread(&self, recipient: Option<&str>) -> Result<Vec<ScanEntry>>;
@@ -179,6 +181,10 @@ pub fn addr(store: &dyn MailStore, args: &AddrArgs) -> Result<()> {
     Ok(())
 }
 
+pub fn watch(store: &dyn MailStore, to: &str) -> Result<()> {
+    store.watch(&resolve_mailbox(to)?.recipient)
+}
+
 pub fn scan(store: &dyn MailStore, args: &ScanArgs) -> Result<()> {
     match (args.to.as_deref(), args.all) {
         (Some(_), true) | (None, false) => {
@@ -251,7 +257,7 @@ fn mail_root() -> PathBuf {
 #[derive(Debug, Deserialize, Clone)]
 struct IdentityAssignment {
     name: String,
-    slug: String,
+    session_id: String,
 }
 
 #[derive(Debug)]
@@ -299,7 +305,7 @@ fn resolve_mailbox(input: &str) -> Result<ResolvedMailbox> {
     let identity = agent_id_identity(input)?;
     let mailbox_id = identity
         .as_ref()
-        .map(|assignment| assignment.slug.as_str())
+        .map(|assignment| assignment.session_id.as_str())
         .unwrap_or(input);
     validate_component(mailbox_id, "mailbox identifier")?;
     Ok(ResolvedMailbox {
@@ -333,7 +339,7 @@ fn agent_id_identity(input: &str) -> Result<Option<IdentityAssignment>> {
 
     let identity: IdentityAssignment = serde_json::from_slice(&output.stdout)
         .with_context(|| format!("invalid agent-id lookup JSON for {input:?}"))?;
-    validate_component(&identity.slug, "agent-id slug")?;
+    validate_component(&identity.session_id, "agent-id session ID")?;
     Ok(Some(identity))
 }
 

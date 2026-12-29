@@ -1,7 +1,9 @@
-// Simulate host scheduling, but deliver and scan through the built CLI.
+// Simulate host scheduling, but deliver and watch through the built CLI.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { once } from "node:events";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -19,7 +21,7 @@ for (const host of ["OMP", "Pi"]) {
 }
 
 function wakeup(host, shared) {
-  test(`${backend} / ${shared ? "shared TOML" : "env"} / ${host} wakes once with headers and leaves mail unread`, (t) => {
+  test(`${backend} / ${shared ? "shared TOML" : "env"} / ${host} wakes once with headers and leaves mail unread`, { timeout: 5000 }, async (t) => {
     const root = mkdtempSync(join(tmpdir(), "mail-spec-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     process.env.AGENT_MAIL_ROOT = root;
@@ -33,7 +35,7 @@ function wakeup(host, shared) {
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, "config.toml"),
         `backend = "sqlite"\n[sqlite]\npath = ${JSON.stringify(file)}\n`);
-      // Seed a peer version before the extension starts polling.
+      // Seed a peer version before the extension subscribes.
       const peer = new DatabaseSync(file);
       peer.exec(`PRAGMA application_id = 0x4147544C;
         CREATE TABLE agent_tools_schema_versions (
@@ -52,6 +54,7 @@ function wakeup(host, shared) {
 
     const events = {};
     const messages = [];
+    const wake = Promise.withResolvers();
     let tick;
     const schedule = (fn) => {
       tick = fn;
@@ -68,10 +71,12 @@ function wakeup(host, shared) {
     t.mock.method(Date, "now", () => now);
     extension({
       on(name, callback) { events[name] = callback; },
-      sendMessage(message) { messages.push(message.content); },
+      sendMessage(message) { messages.push(message.content); wake.resolve(); },
     });
     events.session_start({}, context);
+    t.after(() => events.session_shutdown());
     now = 310_000;
+    await wake.promise;
     tick();
     tick();
     events.session_shutdown();
@@ -81,3 +86,65 @@ function wakeup(host, shared) {
     assert.equal(JSON.parse(cli("receipt", sent.id, "--json")).state, "unread");
   });
 }
+
+test(`${backend} / watch reconciles across processes and reconnects`, { timeout: 10000 }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "watch-spec-"));
+  const file = join(root, "shared.db");
+  const env = { ...process.env, AGENT_MAIL_ROOT: join(root, "missing"),
+    AGENT_MAIL_BACKEND: backend, AGENT_MAIL_SQLITE_PATH: file, XDG_CONFIG_HOME: root };
+  const cli = (...args) => execFileSync("agent-mail", args, { env, encoding: "utf8" }).trim();
+  const send = (to) => cli("send", "--to", to, "-m", "private body");
+  let child;
+  t.after(() => {
+    child?.kill();
+    rmSync(root, { recursive: true, force: true });
+  });
+  function subscribe(recipient = "target") {
+    child = spawn("agent-mail", ["watch", "--to", recipient], { env, stdio: ["ignore", "pipe", "inherit"] });
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    return async () => {
+      const { value } = await lines.next();
+      assert.ok(value && !value.includes("private body"));
+      return JSON.parse(value);
+    };
+  }
+  let next = subscribe();
+  assert.deepEqual(await next(), { reset: true, added: [], removed: [] });
+  if (backend === "filesystem") {
+    const inbox = join(env.AGENT_MAIL_ROOT, "target", "inbox");
+    renameSync(inbox, inbox + ".old");
+  }
+  const first = send("target");
+  assert.deepEqual((await next()).added.map(h => h.id), [first]);
+  if (backend === "sqlite") {
+    const peer = new DatabaseSync(file);
+    t.after(() => peer.close());
+    peer.exec("CREATE TABLE peer (v INTEGER); INSERT INTO peer VALUES (0)");
+    for (let i = 0; i < 10; i++) peer.exec("UPDATE peer SET v=v+1");
+  }
+  send("other");
+  cli("read", first, "--peek");
+  const second = send("target");
+  assert.deepEqual((await next()).added.map(h => h.id), [second]);
+  cli("read", first);
+  assert.deepEqual(await next(), { reset: false, added: [], removed: [first] });
+  child.kill();
+  await once(child, "close");
+  const third = send("target");
+  // A newly installed identity resolver must reach the standalone session inbox.
+  writeFileSync(join(root, "agent-id"), `#!/bin/sh
+case "$2" in
+  target|target-alias|"Target Name") echo '{"name":"Target Name","session_id":"target","slug":"target-alias"}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+  env.PATH = root + ":" + env.PATH;
+  next = subscribe("target-alias");
+  const replay = await next();
+  assert.ok(replay.reset);
+  assert.deepEqual(replay.added.map(h => h.id).sort(), [second, third].sort());
+  const viaName = send("Target Name");
+  assert.deepEqual((await next()).added.map(h => h.id), [viaName]);
+  cli("discard", third);
+  assert.deepEqual((await next()).removed, [third]);
+});

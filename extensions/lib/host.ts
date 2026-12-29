@@ -15,7 +15,7 @@ type ToolCallEvent = {
 };
 
 type InputReplacement = { input: Record<string, unknown> };
-type Handler = (event: unknown, context: SessionContext) => InputReplacement | void;
+type Handler = (event: unknown, context: SessionContext) => InputReplacement | void | Promise<void>;
 
 export type ExtensionAPI = {
   on(

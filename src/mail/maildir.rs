@@ -11,6 +11,16 @@ impl Maildir {
 }
 
 impl MailStore for Maildir {
+    fn watch(&self, recipient: &str) -> Result<()> {
+        let inbox = self.inbox(recipient);
+        watch::stream(|| {
+            ensure_maildir(&inbox)?;
+            Ok((watch::Target::inbox(inbox.canonicalize()?), || {
+                self.unread(Some(recipient))
+            }))
+        })
+    }
+
     fn address(&self, recipient: &str) -> String {
         self.inbox(recipient).display().to_string()
     }
