@@ -38,7 +38,9 @@ For a local checkout, use `pi install /path/to/agent-mail`. Pi loads the directo
 
 The extension identifies the current session when it invokes `agent-mail`, bundles an on-demand workflow skill, and notifies idle sessions about unread mail. Reload your agent after installation.
 
-[`agent-id`](https://github.com/DerekStride/agent-id) is optional. When installed, it gives mailboxes human-readable agent slugs; without it, session IDs work directly.
+[`agent-id`](https://github.com/DerekStride/agent-id) is optional. The harness session ID is the mailbox key. When installed, Agent ID resolves names, slugs and registered IDs to that key. A failed lookup stops delivery. Without Agent ID, use the session ID directly.
+
+**Upgrading from slug mailboxes** — Existing messages stay under the old key and won’t appear in the session watch. Use `agent-mail scan --all` on the original backend and read outstanding messages by ID. Resend any needed handoffs to the session ID. No messages are moved or deleted automatically.
 
 ## Use it from the shell
 
@@ -64,6 +66,8 @@ agent-mail read MSGID
 ```
 
 Reading marks an unread message as read. Add `--peek` to leave it unread. Message bodies can also come from `--body-file` or standard input.
+
+For live updates, run `agent-mail watch --to smoke-session`. It prints a JSON line with the current unread headers, then additions and removals until interrupted. Watching can create the inbox or initialize the selected database. It leaves messages unread. Pi and OMP run one watcher per active session. Pi delivers mail when idle, after steering and queued follow-up work; OMP notifies after five minutes of inactivity. No separate service is needed.
 
 For complete options, run:
 
@@ -97,7 +101,7 @@ Empty or relative XDG base directories are ignored. The fallbacks require an abs
 
 Use a private directory on one machine’s local filesystem. SQLite uses WAL and allows one writer at a time. Avoid network mounts. Parent directories can be symlinks. The database filename itself must not be a symlink. For a new shared file, use a nonexistent path or a zero-byte file. Each tool manages its own tables independently. Agent Mail never imports or synchronizes messages automatically. For experimental databases with older identifiers, select a fresh filename and keep the old file for deliberate export and import. SQLite addresses in `addr`, `send` and `scan` have the form `sqlite:<database path>#<recipient>`.
 
-Use the same backend and storage location for every participating mail session. OMP and Pi background scans use the host environment and config file. A one-off CLI flag applies only to that invocation.
+Use the same backend and storage location for every participating mail session. OMP and Pi watchers use the host environment and config file. A one-off CLI flag applies only to that invocation.
 
 The default Maildir location is ephemeral and local to one machine. Do not use agent-mail as the only record of work that must survive a reboot, temporary-file cleanup, or machine loss. It does not provide authentication, encryption, or cross-host delivery.
 

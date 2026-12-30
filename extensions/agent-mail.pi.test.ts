@@ -5,14 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, mock, test } from "node:test";
 
-import agentMailExtension from "./agent-mail.ts";
+import { register } from "./agent-mail.ts";
+import type { StartWatch } from "./lib/watch.ts";
 import { createHostAdapter, type ExtensionAPI, type SessionContext } from "./lib/host.ts";
 
 const MINUTE = 60_000;
 const PI_EVENTS = new Set([
-  "session_start", "session_shutdown", "input", "agent_start", "agent_end", "tool_call",
+  "session_start", "session_shutdown", "input", "agent_start", "agent_end", "agent_settled", "tool_call",
 ]);
-const ENV_KEYS = ["PATH", "AGENT_MAIL_ID", "AGENT_MAIL_TEST_OUTPUT", "AGENT_MAIL_TEST_SCAN", "AI_AGENT", "PI_CODING_AGENT"];
+const ENV_KEYS = ["PATH", "AGENT_MAIL_ID", "AI_AGENT", "PI_CODING_AGENT"];
 let savedEnv: Record<string, string | undefined>;
 let root: string;
 
@@ -21,17 +22,10 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "agent-mail-pi-"));
   process.env.PATH = `${root}:/usr/bin:/bin`;
   delete process.env.AGENT_MAIL_ID;
-  process.env.AGENT_MAIL_TEST_OUTPUT = join(root, "unread");
-  process.env.AGENT_MAIL_TEST_SCAN = join(root, "scans");
+  watches.length = 0;
   writeFileSync(join(root, "agent-mail"), `#!/bin/sh
-if [ "$1" = scan ]; then
-  printf '%s\\n' "$3" >> "$AGENT_MAIL_TEST_SCAN"
-  /bin/cat "$AGENT_MAIL_TEST_OUTPUT"
-else
   printf '%s\\n' "\${AGENT_MAIL_ID-unset}"
-fi
 `, { mode: 0o755 });
-  unread("message-one");
   mock.timers.enable({ apis: ["setInterval", "Date"], now: 0 });
 });
 
@@ -45,8 +39,15 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function unread(id: string): void {
-  writeFileSync(join(root, "unread"), `/inbox\t${id}\tfrom:sender\tA subject\n`);
+const watches: Array<{
+  session: string;
+  stopped: boolean;
+  receive: Parameters<StartWatch>[1];
+  exit: () => void;
+}> = [];
+
+function unread(id: string, reset = false): void {
+  watches.at(-1)!.receive({ reset, added: [{ id, sender: "sender", subject: "A subject" }], removed: [] });
 }
 
 function harness(sessionId: string | undefined = "pi-session") {
@@ -68,7 +69,12 @@ function harness(sessionId: string | undefined = "pi-session") {
       sent.push(args);
     },
   };
-  agentMailExtension(api);
+  register(api, (session, receive, exit) => {
+    const child = { session, receive, exit, stopped: false };
+    watches.push(child);
+    receive({ reset: true, added: [], removed: [] });
+    return () => { child.stopped = true; };
+  });
   return {
     handlers, sent, state,
     get context() { return context; },
@@ -184,33 +190,48 @@ test("Pi leaves unrelated tools, commands, and malformed calls unchanged", () =>
   }
 });
 
-test("Pi waits for inactivity, suppresses repeat wakeups, and wakes for fresh headers", () => {
+test("Pi delivers unread headers immediately while idle and suppresses repeats", () => {
   const h = harness();
   h.emit("session_start");
-  mock.timers.tick(4 * MINUTE);
-  assert.equal(h.sent.length, 0);
-  h.emit("input");
-  mock.timers.tick(4 * MINUTE);
-  assert.equal(h.sent.length, 0);
-  mock.timers.tick(MINUTE);
+  unread("message-one");
   assert.equal(h.sent.length, 1);
   assert.match(h.sent[0][0].content, /from sender.*A subject.*message-one/);
   assert.deepEqual(h.sent[0][1], { deliverAs: "followUp", triggerTurn: true });
-  mock.timers.tick(5 * MINUTE);
+  unread("message-one");
   assert.equal(h.sent.length, 1);
   h.emit("agent_start");
-  h.emit("agent_end");
-  mock.timers.tick(5 * MINUTE);
-  assert.equal(h.sent.length, 1);
   unread("message-two");
-  mock.timers.tick(MINUTE);
+  assert.equal(h.sent.length, 1);
+  h.emit("agent_end");
+  h.emit("agent_settled");
   assert.equal(h.sent.length, 2);
+});
+
+test("Pi waits for agent_settled and queues mail after pending steering and follow-ups", () => {
+  const h = harness();
+  h.emit("session_start");
+  h.state.idle = false;
+  h.emit("agent_start");
+  unread("message-one");
+  assert.equal(h.sent.length, 0);
+
+  h.emit("agent_end");
+  h.state.pending = true;
+  h.state.idle = true;
+  h.emit("agent_settled");
+  assert.equal(h.sent.length, 0);
+
+  h.state.pending = false;
+  h.emit("agent_settled");
+  assert.equal(h.sent.length, 1);
+  assert.deepEqual(h.sent[0][1], { deliverAs: "followUp", triggerTurn: true });
 });
 
 test("Pi does not wake during agent work, recovery, or queued input", () => {
   const h = harness();
   h.emit("session_start");
   h.emit("agent_start");
+  unread("message-one");
   mock.timers.tick(5 * MINUTE);
   assert.equal(h.sent.length, 0);
   h.emit("agent_end");
@@ -222,22 +243,15 @@ test("Pi does not wake during agent work, recovery, or queued input", () => {
   mock.timers.tick(MINUTE);
   assert.equal(h.sent.length, 0);
   h.state.pending = false;
-  mock.timers.tick(MINUTE);
+  h.emit("agent_settled");
   assert.equal(h.sent.length, 1);
 });
 
-test("Pi tool activity resets the idle window and failed notifications can retry", () => {
+test("Pi retries failed notifications when readiness is reconsidered", () => {
   const h = harness();
   h.emit("session_start");
-  mock.timers.tick(4 * MINUTE);
-  h.emit("tool_call", { toolName: "read", input: { path: "README.md" } });
-  mock.timers.tick(5 * MINUTE);
-  assert.equal(h.sent.length, 0);
-  h.emit("agent_end");
-  mock.timers.tick(4 * MINUTE);
-  assert.equal(h.sent.length, 0);
   h.state.failSend = true;
-  mock.timers.tick(MINUTE);
+  unread("message-one");
   assert.equal(h.sent.length, 0);
   h.state.failSend = false;
   mock.timers.tick(MINUTE);
@@ -249,14 +263,13 @@ test("Pi replacements and reloads cancel old timers and reset wakeup state", () 
   for (const reason of ["startup", "new", "resume", "fork", "reload"]) {
     h.replaceSession(`pi-${reason}`);
     h.emit("session_start", { reason });
-    mock.timers.tick(5 * MINUTE);
-    assert.equal(readFileSync(join(root, "scans"), "utf8").trim().split("\n").at(-1), `pi-${reason}`);
+    assert.equal(watches.at(-1)?.session, `pi-${reason}`);
     const count = h.sent.length;
     h.emit("session_shutdown", { reason });
     mock.timers.tick(5 * MINUTE);
     assert.equal(h.sent.length, count);
   }
-  assert.equal(h.sent.length, 5);
+  assert.equal(h.sent.length, 0);
 });
 
 test("Pi repeated starts cancel old timers even without an intervening shutdown", () => {
@@ -264,9 +277,8 @@ test("Pi repeated starts cancel old timers even without an intervening shutdown"
   h.emit("session_start");
   h.replaceSession("replacement");
   h.emit("session_start");
-  mock.timers.tick(5 * MINUTE);
-  assert.equal(h.sent.length, 1);
-  assert.equal(readFileSync(join(root, "scans"), "utf8"), "replacement\n");
+  assert.equal(h.sent.length, 0);
+  assert.equal(watches[0].stopped, true);
 });
 
 test("Pi timer callback errors are reported without escaping or stopping cleanup", () => {
@@ -287,8 +299,9 @@ test("Pi extension instances do not share state even for the same session ID", (
   first.emit("session_start");
   second.emit("session_start");
   first.emit("session_shutdown");
-  mock.timers.tick(5 * MINUTE);
   assert.equal(first.sent.length, 0);
+  assert.equal(second.sent.length, 0);
+  unread("message-one");
   assert.equal(second.sent.length, 1);
 });
 
@@ -305,4 +318,45 @@ test("Pi and OMP manifests expose only the production entry point", () => {
   assert.deepEqual(manifest.pi.extensions, ["./extensions/agent-mail.ts"]);
   assert.deepEqual(manifest.omp.extensions, ["./extensions/agent-mail.ts"]);
   assert.deepEqual(manifest.pi.skills, ["./skills"]);
+});
+
+test("Pi backs off after exits, deduplicates replay and cancels retries", () => {
+  const h = harness();
+  h.emit("session_start");
+  unread("message-one");
+  assert.equal(h.sent.length, 1);
+  h.emit("agent_start");
+  h.emit("agent_end");
+  watches[0].exit();
+  watches[0].exit();
+  mock.timers.tick(1000);
+  assert.equal(watches.length, 2);
+  mock.timers.tick(5 * MINUTE);
+  assert.equal(h.sent.length, 1);
+  h.state.pending = true;
+  unread("gone");
+  watches[1].receive({ reset: false, added: [], removed: ["gone"] });
+  h.state.pending = false;
+  h.emit("agent_settled");
+  assert.equal(h.sent.length, 1);
+  unread("fresh");
+  assert.equal(h.sent.length, 2);
+  watches[1].exit();
+  h.emit("session_shutdown");
+  mock.timers.tick(MINUTE);
+  assert.equal(watches.length, 2);
+  assert.equal(watches[1].stopped, true);
+});
+
+test("Pi increases retry delay across short-lived subscriptions", () => {
+  const h = harness();
+  h.emit("session_start");
+  watches[0].exit();
+  mock.timers.tick(1000);
+  watches[1].exit();
+  mock.timers.tick(1000);
+  assert.equal(watches.length, 2);
+  mock.timers.tick(1000);
+  assert.equal(watches.length, 3);
+  h.emit("session_shutdown");
 });

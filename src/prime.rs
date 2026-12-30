@@ -15,7 +15,7 @@ Use AgentMail to communicate with another local coding-agent session. It is asyn
 
 ## Find a recipient
 
-Recipients can be session IDs, canonical agent names, or agent slugs.
+Address the harness session ID. With Agent ID, you can also use a registered name or slug.
 
 If you need to understand Agent ID or discover other agents, run:
 
@@ -41,9 +41,9 @@ agent-mail send --to RECIPIENT --subject "Handoff" --body-file findings.txt --js
 printf '%s\n' "The fix is ready for review." | agent-mail send --to RECIPIENT --json
 ```
 
-`send` prints a bare message ID by default for human compatibility. With `--json`, it prints a stable receipt containing `id`, `recipient`, `sender`, `subject`, `timestamp`, `mailbox`, and `state`. The recipient is the resolved Agent ID slug when available, or the standalone recipient identifier when Agent ID is unavailable. Save the message ID when you need to reply in-thread or confirm the message state.
+`send` prints a bare message ID by default for human compatibility. With `--json`, it prints a stable receipt containing `id`, `recipient`, `sender`, `subject`, `timestamp`, `mailbox`, and `state`. The recipient is the resolved session ID when available, or the standalone recipient identifier when Agent ID is unavailable. Save the message ID when you need to reply in-thread or confirm the message state.
 
-The OMP extension supplies your current session identity through `AGENT_MAIL_ID`. Normally omit `--from`; use it only to override the sender explicitly.
+The OMP or Pi extension supplies your current session identity through `AGENT_MAIL_ID`. Normally omit `--from`; use it only to override the sender explicitly.
 
 ## Scan
 

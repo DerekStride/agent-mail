@@ -250,9 +250,9 @@ fn prime_teaches_the_agent_communication_workflow() {
 }
 
 #[test]
-fn agent_id_slug_selects_mailbox() {
+fn agent_id_aliases_select_session_mailbox() {
     let root = tempfile::tempdir().unwrap();
-    // A pre-existing display-name inbox must never take precedence over the slug.
+    // A pre-existing display-name inbox must never take precedence over the session ID.
     let legacy = root.path().join("Gienah Oak of Darkwood/inbox");
     fs::create_dir_all(&legacy).unwrap();
     let tools = tempfile::tempdir().unwrap();
@@ -272,9 +272,16 @@ fn agent_id_slug_selects_mailbox() {
     );
 
     let output = command(&root)
-        .env("PATH", path)
+        .env("PATH", &path)
         .env("AGENT_MAIL_ID", "smoke-session")
-        .args(["send", "--to", "smoke-session", "--body", "hello", "--json"])
+        .args([
+            "send",
+            "--to",
+            "Gienah Oak of Darkwood",
+            "--body",
+            "hello",
+            "--json",
+        ])
         .assert()
         .success()
         .get_output()
@@ -283,11 +290,11 @@ fn agent_id_slug_selects_mailbox() {
     let receipt: serde_json::Value = serde_json::from_slice(&output).unwrap();
     let message_id = receipt["id"].as_str().unwrap();
     assert!(Ulid::from_string(message_id).is_ok());
-    assert_eq!(receipt["recipient"], "gienah-oak-darkwood");
+    assert_eq!(receipt["recipient"], "smoke-session");
     assert_eq!(receipt["sender"], "Gienah Oak of Darkwood");
 
-    assert_eq!(receipt["mailbox"], mailbox(&root, "gienah-oak-darkwood"));
-    assert_delivery(&root, "gienah-oak-darkwood", message_id, false);
+    assert_eq!(receipt["mailbox"], mailbox(&root, "smoke-session"));
+    assert_delivery(&root, "smoke-session", message_id, false);
     let message = String::from_utf8(
         command(&root)
             .args(["read", message_id, "--peek"])
@@ -301,8 +308,24 @@ fn agent_id_slug_selects_mailbox() {
     assert!(message.contains("From: Gienah Oak of Darkwood"));
     assert!(message.contains("To: Gienah Oak of Darkwood"));
 
+    for alias in [
+        "smoke-session",
+        "Gienah Oak of Darkwood",
+        "gienah-oak-darkwood",
+    ] {
+        let entries = json(
+            command(&root)
+                .env("PATH", &path)
+                .args(["scan", "--to", alias, "--json"]),
+        );
+        assert_eq!(entries[0]["id"], message_id);
+    }
+    assert_eq!(
+        json(command(&root).args(["scan", "--to", "smoke-session", "--json"]))[0]["id"],
+        message_id
+    );
     assert!(legacy.is_dir());
-    assert!(!root.path().join("smoke-session").exists());
+    assert!(!root.path().join("gienah-oak-darkwood").exists());
 }
 
 #[test]
@@ -360,7 +383,7 @@ fn addr_resolves_without_creating_mailbox() {
 
     assert_eq!(
         String::from_utf8(output).unwrap(),
-        format!("{}\n", mailbox(&root, "gienah-oak-darkwood"))
+        format!("{}\n", mailbox(&root, "smoke-session"))
     );
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
 }

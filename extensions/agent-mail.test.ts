@@ -1,36 +1,31 @@
+import { strict as check } from "node:assert";
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import agentMailExtension from "./agent-mail.ts";
+import { register } from "./agent-mail.ts";
+import type { StartWatch } from "./lib/watch.ts";
 import { createHostAdapter, type ExtensionAPI, type SessionContext } from "./lib/host.ts";
 
 const MINUTE = 60_000;
-const ENV_KEYS = ["PATH", "AGENT_MAIL_ID", "AGENT_MAIL_TEST_OUTPUT", "AGENT_MAIL_TEST_SCAN", "AI_AGENT", "PI_CODING_AGENT"];
+const ENV_KEYS = ["PATH", "AGENT_MAIL_ID", "AI_AGENT", "PI_CODING_AGENT"];
 let savedEnv: Record<string, string | undefined>;
 let root: string;
 let timers: TestTimer[];
 
-type TestTimer = { callback: () => void; delay: number; cleared: boolean };
+type TestTimer = { callback: () => void; delay: number; remaining: number; cleared: boolean };
 
 beforeEach(() => {
   savedEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
   root = mkdtempSync(join(tmpdir(), "agent-mail-omp-"));
   process.env.PATH = `${root}:/usr/bin:/bin`;
   delete process.env.AGENT_MAIL_ID;
-  process.env.AGENT_MAIL_TEST_OUTPUT = join(root, "unread");
-  process.env.AGENT_MAIL_TEST_SCAN = join(root, "scans");
+  watches.length = 0;
   writeFileSync(join(root, "agent-mail"), `#!/bin/sh
-if [ "$1" = scan ]; then
-  printf '%s\\n' "$3" >> "$AGENT_MAIL_TEST_SCAN"
-  /bin/cat "$AGENT_MAIL_TEST_OUTPUT"
-else
   printf '%s\\n' "\${AGENT_MAIL_ID-unset}"
-fi
 `, { mode: 0o755 });
-  unread("message-one");
   timers = [];
   setSystemTime(new Date(0));
 });
@@ -44,13 +39,27 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function unread(id: string): void {
-  writeFileSync(join(root, "unread"), `/inbox\t${id}\tfrom:sender\tA subject\n`);
+const watches: Array<{
+  session: string;
+  stopped: boolean;
+  receive: Parameters<StartWatch>[1];
+  exit: () => void;
+}> = [];
+
+function unread(id: string, reset = false): void {
+  watches.at(-1)!.receive({ reset, added: [{ id, sender: "sender", subject: "A subject" }], removed: [] });
 }
 
 function tick(ms: number): void {
   setSystemTime(new Date(Date.now() + ms));
-  for (const timer of timers) if (!timer.cleared) timer.callback();
+  for (const timer of [...timers]) {
+    if (timer.cleared) continue;
+    timer.remaining -= ms;
+    if (timer.remaining <= 0) {
+      timer.remaining = timer.delay;
+      timer.callback();
+    }
+  }
 }
 
 function harness(sessionId = "omp-session") {
@@ -63,7 +72,7 @@ function harness(sessionId = "omp-session") {
     isIdle: () => state.idle,
     hasPendingMessages: () => state.pending,
     setInterval(callback, delay) {
-      const timer = { callback, delay, cleared: false };
+      const timer = { callback, delay, remaining: delay, cleared: false };
       timers.push(timer);
       return timer;
     },
@@ -79,7 +88,12 @@ function harness(sessionId = "omp-session") {
       sent.push(args);
     },
   };
-  agentMailExtension(api);
+  register(api, (session, receive, exit) => {
+    const child = { session, receive, exit, stopped: false };
+    watches.push(child);
+    unread("message-one", true);
+    return () => { child.stopped = true; };
+  });
   return {
     handlers, sent, state, clearedTimers,
     get context() { return context; },
@@ -273,12 +287,12 @@ test("OMP switches including forks cancel old timers and reset wakeup state", ()
     h.replaceSession(`omp-${reason}`);
     h.emit("session_switch", { reason });
     expect(oldTimer.cleared).toBe(true);
-    oldTimer.callback(); // Even an already-queued stale callback must not scan.
+    oldTimer.callback(); // Even an already-queued stale callback must not wake.
     tick(5 * MINUTE);
-    expect(readFileSync(join(root, "scans"), "utf8").trim().split("\n").at(-1)).toBe(`omp-${reason}`);
+    expect(watches.at(-1)?.session).toBe(`omp-${reason}`);
   }
   expect(h.sent).toHaveLength(3);
-  expect(readFileSync(join(root, "scans"), "utf8").trim().split("\n")).toEqual(["omp-new", "omp-resume", "omp-fork"]);
+  expect(watches.slice(0, -1).every((w) => w.stopped)).toBe(true);
   h.emit("session_shutdown");
   expect(timers.every((timer) => timer.cleared)).toBe(true);
 });
@@ -296,13 +310,13 @@ test("OMP branching replaces the parent inbox monitor and resets activity", () =
   expect(parentTimer.cleared).toBe(true);
   expect(timers).toHaveLength(2);
   parentTimer.callback();
-  expect(readFileSync(join(root, "scans"), "utf8")).toBe("parent-session\n");
+  expect(watches.slice(0, -1).every((w) => w.stopped)).toBe(true);
 
   unread("branch-message");
   tick(4 * MINUTE);
   expect(h.sent).toHaveLength(1);
   tick(MINUTE);
-  expect(readFileSync(join(root, "scans"), "utf8")).toBe("parent-session\nbranch-session\n");
+  expect(watches.map(w => w.session)).toEqual(["parent-session", "branch-session"]);
   expect(h.sent).toHaveLength(2);
   expect(h.sent[1][0].content).toContain("branch-message");
 
@@ -318,7 +332,7 @@ test("OMP repeated starts cancel old timers even without an intervening shutdown
   expect(timers[0].cleared).toBe(true);
   tick(5 * MINUTE);
   expect(h.sent).toHaveLength(1);
-  expect(readFileSync(join(root, "scans"), "utf8")).toBe("replacement\n");
+  expect(watches[0].stopped).toBe(true);
 });
 
 test("OMP extension instances do not share state even for the same session ID", () => {
@@ -339,4 +353,45 @@ test("OMP does not start monitoring or inject identity without a session ID", ()
   expect(timers).toHaveLength(0);
   tick(5 * MINUTE);
   expect(h.sent).toHaveLength(0);
+});
+
+test("OMP backs off after exits, deduplicates replay and cancels retries", () => {
+  const h = harness();
+  h.emit("session_start");
+  tick(5 * MINUTE);
+  check.equal(h.sent.length, 1);
+  h.emit("agent_start");
+  h.emit("agent_end");
+  watches[0].exit();
+  watches[0].exit();
+  tick(1000);
+  check.equal(watches.length, 2);
+  tick(5 * MINUTE);
+  check.equal(h.sent.length, 1);
+  h.state.pending = true;
+  unread("gone");
+  watches[1].receive({ reset: false, added: [], removed: ["gone"] });
+  h.state.pending = false;
+  tick(MINUTE);
+  check.equal(h.sent.length, 1);
+  unread("fresh");
+  check.equal(h.sent.length, 2);
+  watches[1].exit();
+  h.emit("session_shutdown");
+  tick(MINUTE);
+  check.equal(watches.length, 2);
+  check.equal(watches[1].stopped, true);
+});
+
+test("OMP increases retry delay across short-lived subscriptions", () => {
+  const h = harness();
+  h.emit("session_start");
+  watches[0].exit();
+  tick(1000);
+  watches[1].exit();
+  tick(1000);
+  check.equal(watches.length, 2);
+  tick(1000);
+  check.equal(watches.length, 3);
+  h.emit("session_shutdown");
 });

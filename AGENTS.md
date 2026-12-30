@@ -11,7 +11,7 @@
 
 agent-mail is a same-machine, same-filesystem message transport for coding-agent sessions. It owns mailbox creation, message delivery, read state, and soft deletion. It does not allocate identities, authenticate senders, encrypt messages, wake remote hosts, or provide durable storage.
 
-`agent-id` is an optional identity layer. If it is unavailable, agent-mail uses the supplied session ID, name, or slug directly. When it is available, recipient lookup is authoritative: successful resolution routes through the immutable slug, and lookup failures are surfaced before mailbox creation.
+`agent-id` is an optional identity layer. If it is unavailable, agent-mail uses the supplied session ID, name, or slug directly. When it is available, recipient lookup is authoritative: successful resolution routes through the session ID, and lookup failures are surfaced before mailbox creation.
 
 ## Code map
 
@@ -21,6 +21,7 @@ agent-mail is a same-machine, same-filesystem message transport for coding-agent
 | `src/mail.rs` | Address resolution, MailStore operations, message formatting, and receipts |
 | `src/mail/maildir.rs` | Default Maildir storage |
 | `src/mail/sqlite.rs` | Opt-in SQLite storage and schema initialization |
+| `src/mail/watch.rs` | Native subscription, unread reconciliation and JSON Lines output |
 | `src/prime.rs` | Agent-facing workflow printed by `agent-mail prime` |
 | `src/main.rs` | CLI dispatch and top-level error reporting |
 | `extensions/agent-mail.ts` | Shared session activity, lifecycle state, and inbox wakeups |
@@ -64,9 +65,9 @@ Messages are plain text with RFC-822-shaped headers. IDs are uppercase 26-charac
 
 `AGENT_MAIL_ID` is the optional current session ID. `send` uses it as the default sender; `--from` overrides it.
 
-For each sender or recipient identifier, `src/mail.rs` invokes `agent-id lookup <IDENTIFIER> --json`. A successful recipient lookup supplies the display name used in headers and the slug used as the mailbox directory. If Agent ID is unavailable, standalone recipient routing falls back to the supplied identifier; installed-command lookup failures are errors. Sender and reply display lookups remain best-effort.
+For each sender or recipient identifier, `src/mail.rs` invokes `agent-id lookup <IDENTIFIER> --json`. A successful recipient lookup supplies the display name used in headers and the session ID used as the mailbox key. If Agent ID is unavailable, standalone recipient routing falls back to the supplied identifier; installed-command lookup failures are errors. Sender and reply display lookups remain best-effort.
 
-Identifiers and resolved slugs must be one safe path component: non-empty, not `.` or `..`, and without `/` or NUL. Header values reject CR and LF to prevent header injection.
+Identifiers and resolved session IDs must be one safe path component: non-empty, not `.` or `..`, and without `/` or NUL. Header values reject CR and LF to prevent header injection.
 
 ## Mail operation contract
 
@@ -80,15 +81,22 @@ Scan orders unread headers by recipient then message ID. This ordering does not 
 |---|---|
 | `send` | Requires `--to`; accepts an inline body, `--body-file`, or stdin; creates the recipient inbox; prints the message ID by default or a structured receipt with `--json`. |
 | `scan` | Requires exactly one of `--to ID` or `--all`; prints unread headers without message bodies or state changes; `--json` emits an array of unread-message objects. |
+| `watch` | Streams unread header changes for one recipient until interrupted. |
 | `addr` | Resolves and prints a recipient inbox path without creating it; `--json` emits a recipient/mailbox object. |
 | `read` | Finds a message globally by ID, prints it, and marks unread mail read unless `--peek` is set. |
 | `discard` | Soft-deletes a known message while preserving read state; an absent valid ID is a successful no-op. |
 | `receipt` | Finds a message globally and reports its state, recipient, delivery time, and age; `--json` emits an object with `id`, `recipient`, `state`, `delivered_at`, and `age_hours`; an unknown ID exits with an error. |
 | `prime` | Prints the agent-facing communication workflow. Exact command options remain in `<command> --help`. |
 
-`send` keeps the bare message ID as its default output for human compatibility. Agent workflows should pass `--json` to receive a stable structured receipt containing `id`, `recipient`, `sender`, `subject`, `timestamp`, `mailbox`, and `state`. `recipient` is the resolved Agent ID slug when available, or the standalone recipient identifier when Agent ID is unavailable.
+`send` keeps the bare message ID as its default output for human compatibility. Agent workflows should pass `--json` to receive a stable structured receipt containing `id`, `recipient`, `sender`, `subject`, `timestamp`, `mailbox`, and `state`. `recipient` is the resolved session ID when available, or the standalone recipient identifier when Agent ID is unavailable.
 
 `scan --json` objects contain `mailbox`, `id`, `sender`, and `subject`. `addr --json` contains `recipient` and `mailbox`. `receipt --json` contains `id`, `recipient`, `state`, `delivered_at`, and `age_hours`. Human-readable output remains the default for all three commands.
+
+## Watch protocol
+
+Each stdout line is an object with `reset` (boolean), `added` (scan header objects) and `removed` (message IDs). The first line replaces pending state, including when empty. Subsequent lines carry only differences by ID. Consumers must tolerate replay on reconnect. Reading the stream never acknowledges mail. Diagnostics go to stderr.
+
+Subscribe before the first unread query. Native events are hints. Coalesce bursts, query the recipient again and compare with the last successful result. Keep SQLite open to avoid generating WAL cleanup events on every scan. Watch its parent for database and WAL changes and ignore shared-memory bookkeeping. Rebuild the subscription after overflow, watcher errors or five quiet minutes because some platforms silently detach watches when ancestors move. This recovery belongs inside the watcher.
 
 ## OMP and Pi extension
 
@@ -102,7 +110,7 @@ Encapsulate host differences in `extensions/lib/host.ts`, not in the shared mail
 - Pi uses unreferenced Node timers, cleaned up on `session_shutdown`; `session_start` covers session replacement and reload. Tool-call argument changes mutate `event.input` in place.
 - Neither host's Bash tool consumes `input.env`. For matching `agent-mail` calls, the adapter wraps the command in a subshell that supplies `AGENT_MAIL_ID` only if unset. Inherited values (including empty values) and inline overrides are preserved. All shell state changes in that matching call are scoped to the subshell; the parent shell and unrelated Bash calls are unchanged.
 
-The extension scans the current inbox once per minute. After five minutes without user or agent activity, fresh unread messages trigger one header-only follow-up turn. Busy hosts and pending input suppress wakeups. Session changes cancel the previous timer and reset wakeup state; shutdown cleanup is idempotent. State belongs to each extension instance, never a module-global session map.
+Each session owns one `agent-mail watch` child. The host timer only rechecks readiness for pending headers. Never scan from a host timer. On disconnect suppress wakeups until the next reset and retry with exponential backoff (1–60 seconds). Retain already announced IDs across reconnects. After five minutes without user or agent activity, fresh unread messages trigger one header-only follow-up turn. Busy hosts and pending input suppress wakeups. Session changes stop the child, cancel both timers and reset wakeup state; shutdown cleanup is idempotent. State belongs to each extension instance, never a module-global session map.
 
 Maintain both host test suites together: `extensions/agent-mail.test.ts` exercises OMP's managed timers and returned arguments under Bun; `extensions/agent-mail.pi.test.ts` exercises Pi's native timers and in-place arguments under Node. Duplicated fixtures are intentional. When changing shared behavior, add matching assertions to both suites; test lifecycle differences with each host's real event names. Keep package manifests explicit so tests and adapter helpers are never loaded as extensions.
 

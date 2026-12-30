@@ -26,6 +26,24 @@ const APPLICATION_ID: i64 = 0x4147544C;
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 impl Sqlite {
+    fn headers(&self, db: &mut Connection, recipient: Option<&str>) -> Result<Vec<ScanEntry>> {
+        let tx = Self::operation(db, TransactionBehavior::Deferred)?;
+        let mut stmt = tx.prepare(
+            "SELECT recipient,id,sender,subject FROM agent_mail_messages
+            WHERE NOT is_read AND NOT discarded AND (?1 IS NULL OR recipient=?1)
+            ORDER BY recipient,id",
+        )?;
+        let rows = stmt.query_map([recipient], |r| {
+            Ok(ScanEntry {
+                mailbox: self.address(&r.get::<_, String>(0)?),
+                id: r.get(1)?,
+                sender: r.get(2)?,
+                subject: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     fn connect(&self) -> Result<Connection> {
         let parent = self.0.parent().context("missing database parent")?;
         let name = self.0.file_name().context("missing SQLite filename")?;
@@ -150,21 +168,19 @@ impl MailStore for Sqlite {
 
     fn unread(&self, recipient: Option<&str>) -> Result<Vec<ScanEntry>> {
         let mut db = self.connect()?;
-        let tx = Self::operation(&mut db, TransactionBehavior::Deferred)?;
-        let mut stmt = tx.prepare(
-            "SELECT recipient,id,sender,subject FROM agent_mail_messages
-            WHERE NOT is_read AND NOT discarded AND (?1 IS NULL OR recipient=?1)
-            ORDER BY recipient,id",
-        )?;
-        let rows = stmt.query_map([recipient], |r| {
-            Ok(ScanEntry {
-                mailbox: self.address(&r.get::<_, String>(0)?),
-                id: r.get(1)?,
-                sender: r.get(2)?,
-                subject: r.get(3)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        self.headers(&mut db, recipient)
+    }
+
+    fn watch(&self, recipient: &str) -> Result<()> {
+        watch::stream(|| {
+            // Keep one connection open. Closing the last reader can checkpoint
+            // and unlink the WAL, generating another event for our own scan.
+            let mut db = self.connect()?;
+            let file = self.0.canonicalize()?;
+            Ok((watch::Target::database(file)?, move || {
+                self.headers(&mut db, Some(recipient))
+            }))
+        })
     }
 
     fn read(&self, id: &str, peek: bool) -> Result<String> {

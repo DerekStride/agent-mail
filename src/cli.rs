@@ -28,6 +28,11 @@ pub enum Commands {
     Send(SendArgs),
     /// List unread messages for one recipient or all inboxes
     Scan(ScanArgs),
+    /// Stream unread header changes as JSON Lines until interrupted
+    Watch {
+        #[arg(long, value_name = "SESSION_ID")]
+        to: String,
+    },
     /// Print the resolved inbox address for a recipient
     Addr(AddrArgs),
     /// Read a message by ID
