@@ -11,7 +11,7 @@ import { createHostAdapter, type ExtensionAPI, type SessionContext } from "./lib
 
 const MINUTE = 60_000;
 const PI_EVENTS = new Set([
-  "session_start", "session_shutdown", "input", "agent_start", "agent_end", "tool_call",
+  "session_start", "session_shutdown", "input", "agent_start", "agent_end", "agent_settled", "tool_call",
 ]);
 const ENV_KEYS = ["PATH", "AGENT_MAIL_ID", "AI_AGENT", "PI_CODING_AGENT"];
 let savedEnv: Record<string, string | undefined>;
@@ -72,7 +72,7 @@ function harness(sessionId: string | undefined = "pi-session") {
   register(api, (session, receive, exit) => {
     const child = { session, receive, exit, stopped: false };
     watches.push(child);
-    unread("message-one", true);
+    receive({ reset: true, added: [], removed: [] });
     return () => { child.stopped = true; };
   });
   return {
@@ -190,33 +190,48 @@ test("Pi leaves unrelated tools, commands, and malformed calls unchanged", () =>
   }
 });
 
-test("Pi waits for inactivity, suppresses repeat wakeups, and wakes for fresh headers", () => {
+test("Pi delivers unread headers immediately while idle and suppresses repeats", () => {
   const h = harness();
   h.emit("session_start");
-  mock.timers.tick(4 * MINUTE);
-  assert.equal(h.sent.length, 0);
-  h.emit("input");
-  mock.timers.tick(4 * MINUTE);
-  assert.equal(h.sent.length, 0);
-  mock.timers.tick(MINUTE);
+  unread("message-one");
   assert.equal(h.sent.length, 1);
   assert.match(h.sent[0][0].content, /from sender.*A subject.*message-one/);
   assert.deepEqual(h.sent[0][1], { deliverAs: "followUp", triggerTurn: true });
-  mock.timers.tick(5 * MINUTE);
+  unread("message-one");
   assert.equal(h.sent.length, 1);
   h.emit("agent_start");
-  h.emit("agent_end");
-  mock.timers.tick(5 * MINUTE);
-  assert.equal(h.sent.length, 1);
   unread("message-two");
-  mock.timers.tick(MINUTE);
+  assert.equal(h.sent.length, 1);
+  h.emit("agent_end");
+  h.emit("agent_settled");
   assert.equal(h.sent.length, 2);
+});
+
+test("Pi waits for agent_settled and queues mail after pending steering and follow-ups", () => {
+  const h = harness();
+  h.emit("session_start");
+  h.state.idle = false;
+  h.emit("agent_start");
+  unread("message-one");
+  assert.equal(h.sent.length, 0);
+
+  h.emit("agent_end");
+  h.state.pending = true;
+  h.state.idle = true;
+  h.emit("agent_settled");
+  assert.equal(h.sent.length, 0);
+
+  h.state.pending = false;
+  h.emit("agent_settled");
+  assert.equal(h.sent.length, 1);
+  assert.deepEqual(h.sent[0][1], { deliverAs: "followUp", triggerTurn: true });
 });
 
 test("Pi does not wake during agent work, recovery, or queued input", () => {
   const h = harness();
   h.emit("session_start");
   h.emit("agent_start");
+  unread("message-one");
   mock.timers.tick(5 * MINUTE);
   assert.equal(h.sent.length, 0);
   h.emit("agent_end");
@@ -228,22 +243,15 @@ test("Pi does not wake during agent work, recovery, or queued input", () => {
   mock.timers.tick(MINUTE);
   assert.equal(h.sent.length, 0);
   h.state.pending = false;
-  mock.timers.tick(MINUTE);
+  h.emit("agent_settled");
   assert.equal(h.sent.length, 1);
 });
 
-test("Pi tool activity resets the idle window and failed notifications can retry", () => {
+test("Pi retries failed notifications when readiness is reconsidered", () => {
   const h = harness();
   h.emit("session_start");
-  mock.timers.tick(4 * MINUTE);
-  h.emit("tool_call", { toolName: "read", input: { path: "README.md" } });
-  mock.timers.tick(5 * MINUTE);
-  assert.equal(h.sent.length, 0);
-  h.emit("agent_end");
-  mock.timers.tick(4 * MINUTE);
-  assert.equal(h.sent.length, 0);
   h.state.failSend = true;
-  mock.timers.tick(MINUTE);
+  unread("message-one");
   assert.equal(h.sent.length, 0);
   h.state.failSend = false;
   mock.timers.tick(MINUTE);
@@ -255,14 +263,13 @@ test("Pi replacements and reloads cancel old timers and reset wakeup state", () 
   for (const reason of ["startup", "new", "resume", "fork", "reload"]) {
     h.replaceSession(`pi-${reason}`);
     h.emit("session_start", { reason });
-    mock.timers.tick(5 * MINUTE);
     assert.equal(watches.at(-1)?.session, `pi-${reason}`);
     const count = h.sent.length;
     h.emit("session_shutdown", { reason });
     mock.timers.tick(5 * MINUTE);
     assert.equal(h.sent.length, count);
   }
-  assert.equal(h.sent.length, 5);
+  assert.equal(h.sent.length, 0);
 });
 
 test("Pi repeated starts cancel old timers even without an intervening shutdown", () => {
@@ -270,8 +277,7 @@ test("Pi repeated starts cancel old timers even without an intervening shutdown"
   h.emit("session_start");
   h.replaceSession("replacement");
   h.emit("session_start");
-  mock.timers.tick(5 * MINUTE);
-  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent.length, 0);
   assert.equal(watches[0].stopped, true);
 });
 
@@ -293,8 +299,9 @@ test("Pi extension instances do not share state even for the same session ID", (
   first.emit("session_start");
   second.emit("session_start");
   first.emit("session_shutdown");
-  mock.timers.tick(5 * MINUTE);
   assert.equal(first.sent.length, 0);
+  assert.equal(second.sent.length, 0);
+  unread("message-one");
   assert.equal(second.sent.length, 1);
 });
 
@@ -316,7 +323,7 @@ test("Pi and OMP manifests expose only the production entry point", () => {
 test("Pi backs off after exits, deduplicates replay and cancels retries", () => {
   const h = harness();
   h.emit("session_start");
-  mock.timers.tick(5 * MINUTE);
+  unread("message-one");
   assert.equal(h.sent.length, 1);
   h.emit("agent_start");
   h.emit("agent_end");
@@ -330,7 +337,7 @@ test("Pi backs off after exits, deduplicates replay and cancels retries", () => 
   unread("gone");
   watches[1].receive({ reset: false, added: [], removed: ["gone"] });
   h.state.pending = false;
-  mock.timers.tick(MINUTE);
+  h.emit("agent_settled");
   assert.equal(h.sent.length, 1);
   unread("fresh");
   assert.equal(h.sent.length, 2);

@@ -67,7 +67,7 @@ agent-mail read MSGID
 
 Reading marks an unread message as read. Add `--peek` to leave it unread. Message bodies can also come from `--body-file` or standard input.
 
-For live updates, run `agent-mail watch --to smoke-session`. It prints a JSON line with the current unread headers, then additions and removals until interrupted. Watching can create the inbox or initialize the selected database. It leaves messages unread. Pi and OMP run one watcher per active session and notify you after five minutes of inactivity. No separate service is needed.
+For live updates, run `agent-mail watch --to smoke-session`. It prints a JSON line with the current unread headers, then additions and removals until interrupted. Watching can create the inbox or initialize the selected database. It leaves messages unread. Pi and OMP run one watcher per active session. Pi delivers mail when idle, after steering and queued follow-up work; OMP notifies after five minutes of inactivity. No separate service is needed.
 
 For complete options, run:
 

@@ -13,6 +13,7 @@ const IDLE_THRESHOLD_MS = 5 * 60_000;
 type SessionState = {
   sessionId: string;
   context: SessionContext;
+  hostKind: HostAdapter["kind"];
   lastActivityAt: number;
   agentRunning: boolean;
   wakeInFlight: boolean;
@@ -44,7 +45,7 @@ function wakeForMessages(
           `agent-mail — ${fresh.length} unread message${fresh.length === 1 ? "" : "s"}:`,
           lines.join("\n"),
           "Read with `agent-mail read <MSGID>`; reply or discard only when useful.",
-          "This follow-up was triggered after five minutes without user input.",
+          "Delivered when the agent became available.",
         ].join("\n"),
         display: true,
       },
@@ -64,7 +65,7 @@ function checkForMail(pi: ExtensionAPI, state: SessionState): void {
   if (!state.connected || !state.pending.size) return;
   if (state.agentRunning || state.wakeInFlight) return;
   if (!state.context.isIdle() || state.context.hasPendingMessages()) return;
-  if (Date.now() - state.lastActivityAt < IDLE_THRESHOLD_MS) return;
+  if (state.hostKind === "omp" && Date.now() - state.lastActivityAt < IDLE_THRESHOLD_MS) return;
   wakeForMessages(pi, state, [...state.pending.values()]);
 }
 
@@ -92,6 +93,10 @@ export function register(pi: ExtensionAPI, watch: StartWatch): void {
     if (!host) {
       host = createHostAdapter(context);
       host.onSessionChange(pi, refreshSession);
+      host.onAgentSettled(pi, (settledContext) => {
+        const state = sessionState(settledContext);
+        if (state) checkForMail(pi, state);
+      });
     }
     void stopSession();
     const sessionId = context.sessionManager.getSessionId();
@@ -100,6 +105,7 @@ export function register(pi: ExtensionAPI, watch: StartWatch): void {
     const state: SessionState = {
       sessionId,
       context,
+      hostKind: host.kind,
       lastActivityAt: Date.now(),
       agentRunning: false,
       wakeInFlight: false,

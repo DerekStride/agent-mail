@@ -27,6 +27,7 @@ export type ExtensionAPI = {
       | "input"
       | "agent_start"
       | "agent_end"
+      | "agent_settled"
       | "tool_call",
     handler: Handler,
   ): void;
@@ -43,6 +44,7 @@ export type ExtensionAPI = {
 export type HostAdapter = {
   kind: "omp" | "pi";
   onSessionChange(api: ExtensionAPI, refresh: (context: SessionContext) => void): void;
+  onAgentSettled(api: ExtensionAPI, settled: (context: SessionContext) => void): void;
   startTimer(context: SessionContext, callback: () => void, delay: number): () => void;
   injectIdentity(event: unknown, sessionId: string | undefined): InputReplacement | void;
 };
@@ -85,6 +87,7 @@ export function createHostAdapter(context: SessionContext): HostAdapter {
         api.on("session_switch", (_event, ctx) => refresh(ctx));
         api.on("session_branch", (_event, ctx) => refresh(ctx));
       },
+      onAgentSettled() {},
       startTimer(ctx, callback, delay) {
         const timer = ctx.setInterval!(callback, delay);
         return () => ctx.clearTimer!(timer);
@@ -105,6 +108,10 @@ export function createHostAdapter(context: SessionContext): HostAdapter {
     kind: "pi",
     onSessionChange() {
       // session_shutdown/session_start cover new, resume, fork, and reload.
+    },
+    onAgentSettled(api, settled) {
+      // Pi emits this only after retries and queued steering/follow-ups finish.
+      api.on("agent_settled", (_event, context) => settled(context));
     },
     startTimer(_ctx, callback, delay) {
       const timer = setInterval(() => {
