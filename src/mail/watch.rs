@@ -7,14 +7,14 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-#[derive(Serialize)]
-struct Change {
-    reset: bool,
-    added: Vec<ScanEntry>,
-    removed: Vec<String>,
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Change<T> {
+    pub reset: bool,
+    pub added: Vec<T>,
+    pub removed: Vec<String>,
 }
 
 #[derive(Default)]
@@ -23,13 +23,13 @@ struct Subscription {
 }
 
 impl Subscription {
-    fn reconcile(&mut self, entries: Vec<ScanEntry>) -> Option<Change> {
+    fn reconcile<T>(&mut self, entries: Vec<T>, id: impl Fn(&T) -> &str) -> Option<Change<T>> {
         let mut current = BTreeSet::new();
         let reset = self.known.is_none();
         let previous = self.known.get_or_insert_default();
         let added: Vec<_> = entries
             .into_iter()
-            .filter(|entry| current.insert(entry.id.clone()) && !previous.contains(&entry.id))
+            .filter(|entry| current.insert(id(entry).to_owned()) && !previous.contains(id(entry)))
             .collect();
         let removed: Vec<_> = previous.difference(&current).cloned().collect();
         *previous = current;
@@ -107,13 +107,50 @@ impl Target {
 
 // Each subscription owns a fresh backend reader and a directory watch.
 // Rebuild both after overflow or replacement, retaining the last good ID set.
-pub(super) fn stream<F>(mut open: impl FnMut() -> Result<(Target, F)>) -> Result<()>
+pub(super) fn stream<F>(open: impl FnMut() -> Result<(Target, F)>) -> Result<()>
 where
     F: FnMut() -> Result<Vec<ScanEntry>>,
 {
-    let mut subscription = Subscription::default();
     let mut output = io::stdout().lock();
-    loop {
+    stream_changes(
+        open,
+        |entry| &entry.id,
+        None,
+        |change| {
+            write_change(&mut output, &change)?;
+            Ok(true)
+        },
+    )
+}
+
+pub(super) fn write_change<T: Serialize>(
+    output: &mut impl Write,
+    change: &Change<T>,
+) -> Result<()> {
+    serde_json::to_writer(&mut *output, change)?;
+    writeln!(output)?;
+    output.flush()?;
+    Ok(())
+}
+
+pub(super) fn stream_changes<F, T>(
+    mut open: impl FnMut() -> Result<(Target, F)>,
+    id: impl Fn(&T) -> &str,
+    mut keep_running: Option<&mut dyn FnMut() -> bool>,
+    mut emit: impl FnMut(Change<T>) -> Result<bool>,
+) -> Result<()>
+where
+    F: FnMut() -> Result<Vec<T>>,
+{
+    const REBUILD_INTERVAL: Duration = Duration::from_secs(300);
+    let interval = if keep_running.is_some() {
+        Duration::from_secs(1)
+    } else {
+        REBUILD_INTERVAL
+    };
+    let mut keep_running = || keep_running.as_mut().is_none_or(|check| check());
+    let mut subscription = Subscription::default();
+    while keep_running() {
         let (target, mut unread) = open()?;
         let (tx, rx) = mpsc::sync_channel(1);
         let rebuild = Arc::new(AtomicBool::new(false));
@@ -134,15 +171,16 @@ where
             let _ = tx.try_send(());
         })?;
         watcher.watch(&dir, mode)?;
-        loop {
+        'watch: while keep_running() {
             match unread() {
                 Ok(entries) => {
-                    if let Some(change) = subscription.reconcile(entries) {
-                        serde_json::to_writer(&mut output, &change)?;
-                        writeln!(output)?;
-                        output.flush()?;
+                    if let Some(change) = subscription.reconcile(entries, &id) {
+                        if !emit(change)? {
+                            return Ok(());
+                        }
                     }
                 }
+                Err(error) if subscription.known.is_none() => return Err(error),
                 Err(error) => {
                     eprintln!("agent-mail: reconciling inbox: {error:#}");
                     std::thread::sleep(Duration::from_secs(1));
@@ -151,8 +189,16 @@ where
             }
             // Some platforms silently lose the watch when an ancestor is moved.
             // The deadline also bounds recovery when no further events arrive.
-            if rx.recv_timeout(Duration::from_secs(300)).is_err() {
-                break;
+            let deadline = Instant::now() + REBUILD_INTERVAL;
+            loop {
+                if !keep_running() {
+                    return Ok(());
+                }
+                match rx.recv_timeout(interval) {
+                    Ok(()) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+                    Err(_) => break 'watch,
+                }
             }
             std::thread::sleep(Duration::from_millis(25));
             if rebuild.load(Ordering::Acquire) {
@@ -160,6 +206,7 @@ where
             }
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

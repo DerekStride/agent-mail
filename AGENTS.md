@@ -9,7 +9,7 @@
 
 ## Product boundary
 
-agent-mail is a same-machine, same-filesystem message transport for coding-agent sessions. It owns mailbox creation, message delivery, read state, and soft deletion. It does not allocate identities, authenticate senders, encrypt messages, wake remote hosts, or provide durable storage.
+agent-mail is a message transport for coding-agent sessions using local storage or a trusted HTTP service. It owns mailbox creation, message delivery, read state, and soft deletion. It does not allocate identities, authenticate senders, encrypt messages, wake remote hosts, or provide durable storage.
 
 `agent-id` is an optional identity layer. If it is unavailable, agent-mail uses the supplied session ID, name, or slug directly. When it is available, recipient lookup is authoritative: successful resolution routes through the session ID, and lookup failures are surfaced before mailbox creation.
 
@@ -21,12 +21,15 @@ agent-mail is a same-machine, same-filesystem message transport for coding-agent
 | `src/mail.rs` | Address resolution, MailStore operations, message formatting, and receipts |
 | `src/mail/maildir.rs` | Default Maildir storage |
 | `src/mail/sqlite.rs` | Opt-in SQLite storage and schema initialization |
+| `src/mail/http.rs` | HTTP v1 schemas and validated SQLite operations for agent-tools |
+| `src/mail/http/client.rs` | HTTP operations and SSE client |
 | `src/mail/watch.rs` | Native subscription, unread reconciliation and JSON Lines output |
 | `src/prime.rs` | Agent-facing workflow printed by `agent-mail prime` |
-| `src/main.rs` | CLI dispatch and top-level error reporting |
+| `src/lib.rs`, `src/main.rs` | CLI dispatch and top-level error reporting |
 | `extensions/agent-mail.ts` | Shared session activity, lifecycle state, and inbox wakeups |
 | `extensions/lib/host.ts` | OMP/Pi detection, timers, lifecycle differences, and identity injection |
 | `tests/cli.rs` | Default, backend selection and store isolation |
+| `tests/http.rs` | HTTP client and wire conformance against a loopback fixture |
 | `tests/specs/mail.rs` | Shared CLI behavior loaded by the filesystem and SQLite test targets |
 | `scripts/generate-homebrew-formula.sh` | Release-time Homebrew formula generation |
 | `scripts/generate-release-notes.py` | Conventional-commit GitHub release note generation |
@@ -81,8 +84,8 @@ Scan orders unread headers by recipient then message ID. This ordering does not 
 |---|---|
 | `send` | Requires `--to`; accepts an inline body, `--body-file`, or stdin; creates the recipient inbox; prints the message ID by default or a structured receipt with `--json`. |
 | `scan` | Requires exactly one of `--to ID` or `--all`; prints unread headers without message bodies or state changes; `--json` emits an array of unread-message objects. |
-| `watch` | Streams unread header changes for one recipient until interrupted. |
-| `addr` | Resolves and prints a recipient inbox path without creating it; `--json` emits a recipient/mailbox object. |
+| `watch` | Streams unread header changes for one recipient until interrupted or the HTTP stream disconnects. |
+| `addr` | Resolves and prints a recipient inbox address without creating it; `--json` emits a recipient/mailbox object. |
 | `read` | Finds a message globally by ID, prints it, and marks unread mail read unless `--peek` is set. |
 | `discard` | Soft-deletes a known message while preserving read state; an absent valid ID is a successful no-op. |
 | `receipt` | Finds a message globally and reports its state, recipient, delivery time, and age; `--json` emits an object with `id`, `recipient`, `state`, `delivered_at`, and `age_hours`; an unknown ID exits with an error. |
@@ -97,6 +100,12 @@ Scan orders unread headers by recipient then message ID. This ordering does not 
 Each stdout line is an object with `reset` (boolean), `added` (scan header objects) and `removed` (message IDs). The first line replaces pending state, including when empty. Subsequent lines carry only differences by ID. Consumers must tolerate replay on reconnect. Reading the stream never acknowledges mail. Diagnostics go to stderr.
 
 Subscribe before the first unread query. Native events are hints. Coalesce bursts, query the recipient again and compare with the last successful result. Keep SQLite open to avoid generating WAL cleanup events on every scan. Watch its parent for database and WAL changes and ignore shared-memory bookkeeping. Rebuild the subscription after overflow, watcher errors or five quiet minutes because some platforms silently detach watches when ancestors move. This recovery belongs inside the watcher.
+
+### HTTP v1
+
+The CLI resolves identities and renders output; the service receives resolved mailbox keys and owns the database path. `agent_mail::http` defines JSON POST operations and the SSE GET watch endpoint under `/v1/agent-mail`. Server scan and watch headers carry a recipient key, not the SQLite path. The CLI derives the same URL-based mailbox address used by `addr` and `send`. Align bundled SQLite with SQ when updating the shared server dependency graph.
+
+SSE uses default message events with JSON data and keepalive comments. Every connection starts with a reset snapshot, then diffs; there is no cursor or replay. The server can reuse the native SQLite watcher via `SqliteStore::watch` and should tie cancellation to the connection. The client exits on stream loss so extensions suppress stale pending state until their next successful reset. Do not substitute periodic scan calls for SSE.
 
 ## OMP and Pi extension
 
@@ -120,7 +129,7 @@ CI runs:
 
 ```bash
 cargo fmt --all -- --check
-cargo test --locked --bins --test cli
+cargo test --locked --lib --bins --test cli --test http
 cargo test --locked --test filesystem
 node tests/specs/wakeup.mjs filesystem
 cargo test --locked --test sqlite

@@ -4,6 +4,17 @@ use std::time::Duration;
 
 pub(super) struct Sqlite(pub PathBuf);
 
+#[derive(Debug)]
+pub(super) struct MissingMessage(pub String);
+
+impl std::fmt::Display for MissingMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "no message with ID '{}'", self.0)
+    }
+}
+
+impl std::error::Error for MissingMessage {}
+
 const SCHEMA: &str = "
 CREATE TABLE agent_mail_messages (
     id TEXT PRIMARY KEY NOT NULL,
@@ -26,7 +37,7 @@ const APPLICATION_ID: i64 = 0x4147544C;
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 impl Sqlite {
-    fn headers(&self, db: &mut Connection, recipient: Option<&str>) -> Result<Vec<ScanEntry>> {
+    fn headers(&self, db: &mut Connection, recipient: Option<&str>) -> Result<Vec<http::Header>> {
         let tx = Self::operation(db, TransactionBehavior::Deferred)?;
         let mut stmt = tx.prepare(
             "SELECT recipient,id,sender,subject FROM agent_mail_messages
@@ -34,14 +45,40 @@ impl Sqlite {
             ORDER BY recipient,id",
         )?;
         let rows = stmt.query_map([recipient], |r| {
-            Ok(ScanEntry {
-                mailbox: self.address(&r.get::<_, String>(0)?),
+            Ok(http::Header {
+                recipient: r.get(0)?,
                 id: r.get(1)?,
                 sender: r.get(2)?,
                 subject: r.get(3)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(super) fn unread_headers(&self, recipient: Option<&str>) -> Result<Vec<http::Header>> {
+        self.headers(&mut self.connect()?, recipient)
+    }
+
+    pub(super) fn watch_headers(
+        &self,
+        recipient: &str,
+        keep_running: Option<&mut dyn FnMut() -> bool>,
+        emit: impl FnMut(http::WatchEvent) -> Result<bool>,
+    ) -> Result<()> {
+        watch::stream_changes(
+            || {
+                // Keep one connection open. Closing the last reader can checkpoint
+                // and unlink the WAL, generating another event for our own scan.
+                let mut db = self.connect()?;
+                let file = self.0.canonicalize()?;
+                Ok((watch::Target::database(file)?, move || {
+                    self.headers(&mut db, Some(recipient))
+                }))
+            },
+            |header| &header.id,
+            keep_running,
+            emit,
+        )
     }
 
     fn connect(&self) -> Result<Connection> {
@@ -167,19 +204,18 @@ impl MailStore for Sqlite {
     }
 
     fn unread(&self, recipient: Option<&str>) -> Result<Vec<ScanEntry>> {
-        let mut db = self.connect()?;
-        self.headers(&mut db, recipient)
+        Ok(self
+            .unread_headers(recipient)?
+            .into_iter()
+            .map(|header| ScanEntry::from_header(self, header))
+            .collect())
     }
 
     fn watch(&self, recipient: &str) -> Result<()> {
-        watch::stream(|| {
-            // Keep one connection open. Closing the last reader can checkpoint
-            // and unlink the WAL, generating another event for our own scan.
-            let mut db = self.connect()?;
-            let file = self.0.canonicalize()?;
-            Ok((watch::Target::database(file)?, move || {
-                self.headers(&mut db, Some(recipient))
-            }))
+        let mut output = io::stdout().lock();
+        self.watch_headers(recipient, None, |change| {
+            watch::write_change(&mut output, &ScanEntry::from_event(self, change))?;
+            Ok(true)
         })
     }
 
@@ -212,7 +248,7 @@ impl MailStore for Sqlite {
                 },
             )
             .optional()?
-            .with_context(|| format!("no message with ID '{id}'"))?;
+            .ok_or_else(|| MissingMessage(id.to_owned()))?;
         if !peek {
             tx.execute(
                 "UPDATE agent_mail_messages SET is_read=1 WHERE id=? AND NOT is_read",

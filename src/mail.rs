@@ -16,6 +16,7 @@ pub const MAIL_ROOT_ENV: &str = "AGENT_MAIL_ROOT";
 pub const MAIL_ID_ENV: &str = "AGENT_MAIL_ID";
 const DEFAULT_MAIL_ROOT: &str = "/tmp/agent-mail";
 
+pub mod http;
 mod maildir;
 mod sqlite;
 mod watch;
@@ -23,6 +24,7 @@ mod watch;
 pub(crate) fn store(
     backend: crate::cli::Backend,
     sqlite_path: Option<PathBuf>,
+    http_url: Option<String>,
 ) -> Result<Box<dyn MailStore>> {
     use crate::cli::Backend;
     match backend {
@@ -37,7 +39,9 @@ pub(crate) fn store(
             };
             Ok(Box::new(sqlite::Sqlite(path)))
         }
-        Backend::Http => bail!("HTTP backend not implemented"),
+        Backend::Http => Ok(Box::new(http::Client::new(&http_url.context(
+            "HTTP backend requires --http-url, AGENT_MAIL_HTTP_URL or http.url",
+        )?)?)),
     }
 }
 
@@ -51,15 +55,17 @@ pub(crate) trait MailStore {
     fn status(&self, id: &str) -> Result<Option<(String, &'static str)>>;
 }
 
-pub(crate) struct Message {
-    id: String,
-    sender: String,
-    to: String,
-    reply_to: Option<String>,
-    date: String,
-    in_reply_to: Option<String>,
-    subject: String,
-    body: String,
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Message {
+    pub id: String,
+    pub sender: String,
+    pub to: String,
+    pub reply_to: Option<String>,
+    pub date: String,
+    pub in_reply_to: Option<String>,
+    pub subject: String,
+    pub body: String,
 }
 
 impl Message {
@@ -283,6 +289,29 @@ pub(crate) struct ScanEntry {
     id: String,
     sender: String,
     subject: String,
+}
+
+impl ScanEntry {
+    fn from_header(store: &dyn MailStore, header: http::Header) -> Self {
+        Self {
+            mailbox: store.address(&header.recipient),
+            id: header.id,
+            sender: header.sender,
+            subject: header.subject,
+        }
+    }
+
+    fn from_event(store: &dyn MailStore, change: http::WatchEvent) -> watch::Change<Self> {
+        watch::Change {
+            reset: change.reset,
+            added: change
+                .added
+                .into_iter()
+                .map(|header| Self::from_header(store, header))
+                .collect(),
+            removed: change.removed,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]

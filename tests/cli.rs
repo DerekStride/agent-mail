@@ -23,7 +23,7 @@ fn backend_selection_is_explicit_and_stores_are_independent() {
         .args(["--backend", "http", "send", "--to", "bob", "-m", "hello"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("HTTP backend not implemented"));
+        .stderr(predicate::str::contains("HTTP backend requires --http-url"));
     command(&root)
         .args(["--backend", "other", "scan", "--all"])
         .assert()
@@ -102,7 +102,7 @@ fn config_and_overrides_select_exact_database_files() {
         .args(scan)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("HTTP backend not implemented"));
+        .stderr(predicate::str::contains("HTTP backend requires --http-url"));
     command(&root)
         .env("AGENT_MAIL_BACKEND", "http")
         .args(["--backend", "filesystem", "scan", "--all"])
@@ -119,6 +119,55 @@ fn config_and_overrides_select_exact_database_files() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("config.toml"));
+}
+
+#[test]
+fn http_url_precedence_and_backend_selection() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("config/agent-mail");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("config.toml");
+    fs::write(&file, "backend='http'\n[http]\nurl='http://config:3000/'").unwrap();
+    let addr = ["addr", "one agent+friend", "--json"];
+    let expected = |host| format!("http://{host}:3000#one%20agent%2Bfriend");
+    assert_eq!(
+        json(command(&root).args(addr))["mailbox"],
+        expected("config")
+    );
+    assert_eq!(
+        json(
+            command(&root)
+                .env("AGENT_MAIL_HTTP_URL", "http://env:3000")
+                .args(addr)
+        )["mailbox"],
+        expected("env")
+    );
+    assert_eq!(
+        json(
+            command(&root)
+                .env("AGENT_MAIL_HTTP_URL", "http://env:3000")
+                .args(["--http-url", "http://flag:3000"])
+                .args(addr)
+        )["mailbox"],
+        expected("flag")
+    );
+    for invalid in [
+        "https://example.com",
+        "http://user:password@example.com",
+        "http://localhost?v=1",
+        "http://localhost#mail",
+    ] {
+        command(&root)
+            .args(["--http-url", invalid])
+            .args(addr)
+            .assert()
+            .failure();
+    }
+    fs::write(&file, "[http]\nurl='http://config:3000'").unwrap();
+    assert_eq!(
+        json(command(&root).args(addr))["mailbox"],
+        root.path().join("one agent+friend/inbox").to_str().unwrap()
+    );
 }
 
 #[test]

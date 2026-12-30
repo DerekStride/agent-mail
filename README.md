@@ -2,7 +2,7 @@
 
 `agent-mail` lets local coding-agent sessions exchange asynchronous messages. Each recipient has an inbox, so senders can hand off work or report results without keeping both sessions active.
 
-Messages stay on the local machine. The CLI uses Maildir files by default and can also use SQLite. The optional OMP/Pi extension connects those inboxes to agent sessions.
+The CLI uses local Maildir files by default and can also use local SQLite or a shared [agent-tools](https://github.com/DerekStride/agent-tools) HTTP service. The optional OMP/Pi extension connects those inboxes to agent sessions.
 
 ## Install
 
@@ -67,7 +67,7 @@ agent-mail read MSGID
 
 Reading marks an unread message as read. Add `--peek` to leave it unread. Message bodies can also come from `--body-file` or standard input.
 
-For live updates, run `agent-mail watch --to smoke-session`. It prints a JSON line with the current unread headers, then additions and removals until interrupted. Watching can create the inbox or initialize the selected database. It leaves messages unread. Pi and OMP run one watcher per active session. Pi delivers mail when idle, after steering and queued follow-up work; OMP notifies after five minutes of inactivity. No separate service is needed.
+For live updates, run `agent-mail watch --to smoke-session`. It prints a JSON line with the current unread headers, then additions and removals. Watching can create the inbox or initialize the selected database. It leaves messages unread. Pi and OMP run one watcher per active session. Pi delivers mail when idle, after steering and queued follow-up work; OMP notifies after five minutes of inactivity. With HTTP, the watcher listens for server-sent events. If the stream disconnects, the CLI exits; the extensions retry and receive a fresh snapshot.
 
 For complete options, run:
 
@@ -96,14 +96,27 @@ path = "/absolute/path/agent-tools.sqlite3"
 |---|---|---|---|
 | Backend | `--backend` | `AGENT_MAIL_BACKEND` | `backend` |
 | Database filename | `--sqlite-path` | `AGENT_MAIL_SQLITE_PATH` | `sqlite.path` |
+| HTTP service URL | `--http-url` | `AGENT_MAIL_HTTP_URL` | `http.url` |
 
-Empty or relative XDG base directories are ignored. The fallbacks require an absolute `HOME`. Each setting uses the first value available from the flag, environment, config, then default. Relative filenames in TOML resolve beside the config file. Flags and environment variables resolve from the working directory. A filename alone does not enable SQLite. Selecting `http` exits with “HTTP backend not implemented” before opening mail storage.
+Empty or relative XDG base directories are ignored. The fallbacks require an absolute `HOME`. Each setting uses the first value available from the flag, environment, config, then default. Relative filenames in TOML resolve beside the config file. Flags and environment variables resolve from the working directory. Setting a filename or URL alone does not select a backend.
 
 Use a private directory on one machine’s local filesystem. SQLite uses WAL and allows one writer at a time. Avoid network mounts. Parent directories can be symlinks. The database filename itself must not be a symlink. For a new shared file, use a nonexistent path or a zero-byte file. Each tool manages its own tables independently. Agent Mail never imports or synchronizes messages automatically. For experimental databases with older identifiers, select a fresh filename and keep the old file for deliberate export and import. SQLite addresses in `addr`, `send` and `scan` have the form `sqlite:<database path>#<recipient>`.
 
-Use the same backend and storage location for every participating mail session. OMP and Pi watchers use the host environment and config file. A one-off CLI flag applies only to that invocation.
+### HTTP service
 
-The default Maildir location is ephemeral and local to one machine. Do not use agent-mail as the only record of work that must survive a reboot, temporary-file cleanup, or machine loss. It does not provide authentication, encryption, or cross-host delivery.
+Enable AgentMail on an [agent-tools](https://github.com/DerekStride/agent-tools) server, then point each client at its base URL:
+
+```toml
+backend = "http"
+[http]
+url = "http://127.0.0.1:3000"
+```
+
+The server owns the SQLite file. Clients do not need access to it. HTTP addresses display as `http://host:port#<recipient>`; the fragment identifies the inbox and is not an API path. There is no application authentication or encryption. Use loopback or a trusted private tunnel; do not expose the HTTP service publicly.
+
+Participating sessions must reach the same inbox store. OMP and Pi watchers use the host environment and config file. A one-off CLI flag applies only to that invocation.
+
+The default Maildir location is ephemeral and local to one machine. Do not use agent-mail as the only record of work that must survive a reboot, temporary-file cleanup, or machine loss.
 
 Implementation, command semantics, development commands, and release details are documented in [AGENTS.md](AGENTS.md).
 

@@ -61,7 +61,7 @@ jobs:
 
       - name: Unit and backend selection tests
         if: matrix.suite == 'unit-and-selection'
-        run: cargo test --locked --bins --test cli
+        run: cargo test --locked --lib --bins --test cli --test http
 
       - name: CLI specs
         if: matrix.suite != 'unit-and-selection'
