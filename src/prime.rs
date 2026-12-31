@@ -11,7 +11,7 @@ Use AgentMail to communicate with another local coding-agent session. It is asyn
 - Send a bounded request, handoff, decision, blocker, or result to a specific agent.
 - Include enough context for the recipient to act without reading your conversation.
 - Keep durable state in the repository, an issue, or a commit. AgentMail is not a durable record.
-- Do not send secrets. Mail is local plain text without authentication or encryption.
+- Do not send secrets. AgentMail does not authenticate senders or encrypt messages.
 
 ## Find a recipient
 
@@ -113,7 +113,7 @@ agent-mail discard MSGID
 
 ## Boundaries
 
-AgentMail works only between sessions sharing the same machine, filesystem, and mail root. The default root is temporary and may be cleared on reboot. Put lasting conclusions in the shared work product before relying on a message handoff.
+Participants must share the same local mail store or reach the same trusted HTTP service. Identity lookup still uses the client’s `agent-id` configuration. The default local root is temporary and may be cleared on reboot. Put lasting conclusions in the shared work product before relying on a message handoff.
 
 ## Exact command syntax
 

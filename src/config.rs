@@ -9,6 +9,14 @@ pub struct Config {
     pub backend: Option<Backend>,
     #[serde(default)]
     pub sqlite: Sqlite,
+    #[serde(default)]
+    pub http: Http,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Http {
+    pub url: Option<String>,
 }
 
 #[derive(Default, Deserialize)]

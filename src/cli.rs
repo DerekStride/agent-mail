@@ -7,16 +7,20 @@ use clap::{Args, Parser, Subcommand};
     name = "agent-mail",
     version,
     about = "Local message bus for coding agents",
-    long_about = "agent-mail delivers local messages between coding-agent sessions and humans without a daemon or network service."
+    long_about = "agent-mail delivers messages between coding-agent sessions and humans using local storage or an HTTP service."
 )]
 pub struct Cli {
-    /// Local mail storage (HTTP is reserved)
+    /// Mail storage backend
     #[arg(long, global = true, value_enum, env = "AGENT_MAIL_BACKEND")]
     pub backend: Option<Backend>,
 
     /// SQLite database filename (only used with the sqlite backend)
     #[arg(long, global = true, env = "AGENT_MAIL_SQLITE_PATH")]
     pub sqlite_path: Option<PathBuf>,
+
+    /// HTTP service base URL (only used with the http backend)
+    #[arg(long, global = true, env = "AGENT_MAIL_HTTP_URL")]
+    pub http_url: Option<String>,
 
     #[command(subcommand)]
     pub command: Commands,
@@ -28,7 +32,7 @@ pub enum Commands {
     Send(SendArgs),
     /// List unread messages for one recipient or all inboxes
     Scan(ScanArgs),
-    /// Stream unread header changes as JSON Lines until interrupted
+    /// Stream unread header changes as JSON Lines
     Watch {
         #[arg(long, value_name = "SESSION_ID")]
         to: String,
